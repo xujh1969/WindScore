@@ -208,7 +208,7 @@ PC/Tauri 有实际代码变化（包括影响 PC 的共享逻辑）时编译一�
 - 文件名一律 `WindScore-<版本>-<平台>[-类型].apk|.exe`，安卓文件名带构建号；**不要交付同名 `app-debug.apk`**，否则分不清手机上装的是哪一版。
 - 手机上判断装的是哪一版，看「我的」页底部（`安卓版 <版本> · 构建 <号>`）；启动地址带 `?build=<构建号>`，只恢复同一构建的历史，避免升级后回到旧界面。
 - Gradle 的 `preBuild` 会自动先跑 `npm run build:android` 再同步 `dist-android` 进 assets，所以**改了 web 代码直接跑 assemble 即可**，不用手工拷资源。
-- 安卓环境要求：JDK 17、Android SDK（platforms;android-34、build-tools;34.0.0）、Gradle 8.6；`android/windscore.keystore` 是自签签名文件，只留本机、不入库。
+- 安卓环境要求：JDK 17、Android SDK（platforms;android-34、build-tools;34.0.0）、Gradle 8.6；调试版无需发布签名。发布版需在本机提供 `android/windscore.keystore` 和 `android/signing.properties`，后者按 Java Properties 格式分别填写 `storePassword`、`keyAlias`、`keyPassword`。两份文件均不入库。
 - 有实际代码变化（含影响 PC 的共享逻辑）时编译一版桌面 exe；纯安卓修改不要求每次重编译 PC。
 
 ## 键盘

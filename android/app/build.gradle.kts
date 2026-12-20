@@ -1,7 +1,13 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
 }
+
+val signingProperties = Properties()
+val signingFile = rootProject.file("signing.properties")
+if (signingFile.isFile) signingFile.inputStream().use { signingProperties.load(it) }
 
 android {
     namespace = "com.windscore.app"
@@ -12,16 +18,16 @@ android {
         minSdk = 28          // Android 9+
         targetSdk = 34
         // 由 npm run version 与 package.json、桌面端同步递增。
-        versionCode = 210
-        versionName = "0.4.83"
+        versionCode = 211
+        versionName = "0.4.84"
     }
 
     signingConfigs {
         create("release") {
             storeFile = file("../windscore.keystore")
-            storePassword = "windscore"
-            keyAlias = "windscore"
-            keyPassword = "windscore"
+            storePassword = signingProperties.getProperty("storePassword")
+            keyAlias = signingProperties.getProperty("keyAlias")
+            keyPassword = signingProperties.getProperty("keyPassword")
         }
     }
 

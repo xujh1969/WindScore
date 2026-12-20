@@ -313,9 +313,7 @@ export function imageBandLineRange(
 
 /**
  * 连续长图的一横条：图片导出（PNG/SVG）不分页，整谱从上到下一次画完。
- * 长图按 2048px 一条分条绘制——每条仍是完整排版坐标（画布自动裁掉条外内容），
- * 条与条在拼接画布上首尾相接，接缝两侧绘制内容完全一致，视觉上就是一张连续的图。
- * 分条是为了让文字/矢量始终画在与 PDF 页同级尺寸的小画布上（大画布 GPU 回读会丢瓦片）。
+ * 各条使用完整排版坐标，由画布裁掉条外内容，按顺序写入同一 PNG。
  */
 export function paintExportImageBand(
   ctx: CanvasRenderingContext2D,

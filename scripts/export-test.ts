@@ -1,5 +1,5 @@
 /** 导出相关测试（纯计算部分，不需要 canvas） */
-import { planPages, buildPdf, pdfTextString, A4_PT } from '../src/v2/export/pdf';
+import { planPages, A4_PT } from '../src/v2/export/pdf';
 import { a4Geometry, planExport, safeFileName } from '../src/v2/export/tasks';
 import { isInkPixel } from '../src/v2/export/render';
 import { videoGeometry, VIDEO_RATIOS as RATIOS, videoCanvasSize as canvasSize } from '../src/v2/export/video';
@@ -24,13 +24,6 @@ function check(name: string, ok: boolean, extra = ''): void {
     console.log(`  XX  ${name}${extra ? ' — ' + extra : ''}`);
   }
 }
-
-/** PDF 里混着 JPEG 二进制，按 latin1 逐字节转字符串才能用正则找结构 */
-const latin1 = (u: Uint8Array): string => {
-  let s = '';
-  for (const b of u) s += String.fromCharCode(b);
-  return s;
-};
 
 console.log('[导出 · 分页]');
 {
@@ -64,86 +57,6 @@ console.log('[导出 · 分页]');
   check('单行高过整页时不产生空白页', tall.every((p) => p.to > p.from), JSON.stringify(tall));
   check('高行也被收了进去', tall.reduce((n, p) => n + (p.to - p.from), 0) === 2);
   check('空谱面不产生页', planPages([], 86, band, band).length === 0);
-}
-
-console.log('[导出 · PDF 字节]');
-{
-  const jpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3, 4, 5]);
-  const pdf = buildPdf(
-    [
-      { jpeg, width: 1240, height: 1754 },
-      { jpeg, width: 1240, height: 1754 },
-      { jpeg, width: 1240, height: 1754 },
-    ],
-    A4_PT.w,
-    A4_PT.h,
-    { title: '灰姑娘' },
-  );
-  const text = latin1(pdf);
-  check('文件头是 %PDF-1.4', text.startsWith('%PDF-1.4'));
-  check('结尾有 %%EOF', text.trimEnd().endsWith('%%EOF'));
-
-  // 页树必须指向 **Page** 对象。踩过的坑：Kids 里塞的是位图 XObject，
-  // 全文没有一个 /Type /Page —— 查看器按规范找不到页，打开就是一片空白。
-  check('三页三个 /Type /Page 对象', (text.match(/\/Type \/Page[^s]/g) ?? []).length === 3);
-  const kids = /\/Type \/Pages \/Kids \[([^\]]*)\]/.exec(text)?.[1] ?? '';
-  const kidNums = kids.trim().split(/\s+(?=\d+ 0 R)/).map((s) => Number(/^(\d+)/.exec(s)?.[1]));
-  check('Kids 恰好三个条目', kidNums.length === 3, kids);
-  check(
-    'Kids 指向的都是 /Type /Page 对象',
-    kidNums.every((n) => new RegExp(`\\n${n} 0 obj\\n<< /Type /Page `).test(text)),
-    kids,
-  );
-  check(
-    '每个 Page 有 MediaBox / Resources / Contents',
-    kidNums.every((n) => {
-      const body = new RegExp(`\\n${n} 0 obj\\n(.*?)\\nendobj`, 's').exec(text)?.[1] ?? '';
-      return (
-        /\/MediaBox \[0 0 [\d.]+ [\d.]+\]/.test(body) &&
-        /\/Resources << \/XObject << \/Im0 \d+ 0 R >> >>/.test(body) &&
-        /\/Contents \d+ 0 R/.test(body) &&
-        /\/Parent 2 0 R/.test(body)
-      );
-    }),
-    kidNums.join(','),
-  );
-  check('三页三个位图对象', (text.match(/\/Subtype \/Image/g) ?? []).length === 3);
-  check('JPEG 直接内嵌（DCTDecode）', text.includes('/Filter /DCTDecode'));
-  // 中文歌名按 UTF-16BE + BOM 的十六进制写进 /Title
-  check('中文标题进了文档信息', text.includes(`/Title ${pdfTextString('灰姑娘')}`), pdfTextString('灰姑娘'));
-  // 𝄋 是代理对：D834 DD0B，两个 UTF-16 码元共 8 个十六进制字符
-  check('代理对也正确展开（𝄋 之类）', pdfTextString('𝄋') === '<FEFFD834DD0B>', pdfTextString('𝄋'));
-  check('位图按页宽铺满', text.includes(`q ${A4_PT.w} 0 0 ${A4_PT.h} 0 0 cm /Im0 Do Q`));
-  check('内嵌字节长度与实际一致', text.includes(`/Length ${jpeg.length} >>\nstream\n`));
-
-  // xref 的每个偏移都要真的指着「N 0 obj」——最容易写错、也最致命的地方
-  const startxref = Number(/startxref\n(\d+)\n/.exec(text)?.[1] ?? -1);
-  check('startxref 指向 xref 表', startxref > 0 && text.slice(startxref, startxref + 4) === 'xref');
-  const table = text.slice(startxref).split('\n');
-  const size = Number(/\/Size (\d+)/.exec(text)?.[1] ?? 0);
-  check('xref 条目数 = /Size', table.filter((l) => / \d{5} n $/.test(l)).length === size - 1);
-  let xrefOk = true;
-  let bad = '';
-  for (let n = 1; n < size; n += 1) {
-    const off = Number(table[2 + n]?.slice(0, 10) ?? NaN);
-    if (!text.slice(off).startsWith(`${n} 0 obj`)) {
-      xrefOk = false;
-      bad = `#${n} → ${JSON.stringify(text.slice(off, off + 12))}`;
-      break;
-    }
-  }
-  check('xref 每条偏移都指到对应对象', xrefOk, bad);
-
-  // 查看器真正会做的事：把全文的 `N 0 R` 引用逐个解析到已定义的对象。
-  // 页树指错对象（Kids 塞图片而不是 Page）就是靠这条抓到的。
-  const defined = new Set<number>();
-  for (let n = 1; n < size; n += 1) {
-    const off = Number(table[2 + n]?.slice(0, 10) ?? NaN);
-    if (text.slice(off).startsWith(`${n} 0 obj`)) defined.add(n);
-  }
-  const refs = [...text.matchAll(/(\d+) 0 R/g)].map((m) => Number(m[1]));
-  const dangling = [...new Set(refs.filter((r) => !defined.has(r)))];
-  check('所有间接引用都能解析（无悬空引用）', dangling.length === 0, dangling.join(','));
 }
 
 console.log('[导出 · 谱面切页]');

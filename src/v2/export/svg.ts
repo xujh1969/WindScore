@@ -11,7 +11,7 @@ export class SvgCanvas {
   lineCap = 'butt';
   lineJoin = 'miter';
   globalAlpha = 1;
-  private lineDash: number[] = [];
+  protected lineDash: number[] = [];
   private transform = '';
   private elements: string[] = [];
   private path: string[] = [];
@@ -35,7 +35,14 @@ export class SvgCanvas {
     if (this.globalAlpha !== 1) element = `<g opacity="${this.globalAlpha}">${element}</g>`;
     this.elements.push(this.transform ? `<g transform="${this.transform.trim()}">${element}</g>` : element);
   }
-  measureText(text: string): TextMetrics { this.measure.font = this.font; return this.measure.measureText(text); }
+  measureText(text: string): TextMetrics {
+    this.measure.font = this.font;
+    this.measure.textBaseline = this.textBaseline as CanvasTextBaseline;
+    return this.measure.measureText(text);
+  }
+  strokeRect(x: number, y: number, width: number, height: number): void {
+    this.drawSvgPath(`M${x} ${y}h${width}v${height}h${-width}Z`, false, true);
+  }
   fillRect(x: number, y: number, width: number, height: number): void {
     this.emit(`<rect x="${x}" y="${y}" width="${width}" height="${height}" fill="${escapeXml(this.fillStyle)}"/>`);
   }

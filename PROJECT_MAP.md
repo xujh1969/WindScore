@@ -59,9 +59,9 @@
 ### 导出：`src/v2/export/`
 
 - `render.ts` 复用 layout/paint，提供 PDF 页和视频帧绘制。
-- `pdf.ts` 做分页计划和 PDF 字节组装；`tasks.ts` 串联 PDF 绘制和保存。`ScoreCanvas.onLayout` 将当前排版与参数交给 `ExportDialog`，PDF 直接复用排版、按纸张宽度等比适配，再分页；逐页预览与导出共用 `paintExportPage`，DPI 不改变断行。
-- PDF 图片尺寸使用整数位图尺寸（不可把 A4 的浮点像素直接写入图片字典）。`tasks.ts` 逐行及 JPEG 解码校验，`pdfDiagnostic.ts` 记录阶段；Tauri `log_pdf_export` 写独立日志，`verify_pdf_export` 在成功前核对落盘头尾和大小。排查方法及整数/小数 A/B 证据见 `docs/2026-10-29-pdf-and-source-recovery.md`。
-- `image.ts` 输出 PNG 长图与 SVG；PNG 按整数横条拼接，拼接后及编码解码后逐行校验，临时画布及时释放，回归入口 `scripts/png-reliability.html`；`svg.ts` 把共用绘制器的文字和路径指令记录为矢量元素。
+- `pdf.ts` 做分页计划，`vectorPdf.ts` 将图形和离线字体轮廓写入 A4 PDF；`tasks.ts` 串联 PDF 绘制和保存。`ScoreCanvas.onLayout` 将当前排版与参数交给 `ExportDialog`，PDF 直接复用排版、按纸张宽度等比适配，再分页；逐页预览与导出共用 `paintExportPage`。
+- PDF 直接输出矢量路径，文字转曲，不支持全文检索。`pdfDiagnostic.ts` 记录阶段；Tauri `log_pdf_export` 写独立日志，`verify_pdf_export` 在成功前核对落盘头尾和大小。
+- `image.ts` 输出 PNG 长图与 SVG。PNG 以 A4 纸宽按 150/300/600 dpi 分条绘制，逐行验墨，`png.ts` 流式编码并写入 pHYs。回归入口 `scripts/png-reliability.html`；`svg.ts` 把共用绘制器的文字和路径指令记录为矢量元素。
 - `video.ts` 管画面比例、滚动与时长计算；`mix.ts` 离线混音/合成；`encode.ts` 选 WebCodecs 编码器；`videoExport.ts` 串起逐帧视频导出。
 
 ### 实验性听音成谱：已移除

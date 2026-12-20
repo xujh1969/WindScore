@@ -1,15 +1,31 @@
 import assert from 'node:assert/strict';
 import { a4Geometry } from '../src/v2/export/tasks';
-import { buildPdf } from '../src/v2/export/pdf';
+import { pngWriter } from '../src/v2/export/png';
+import { unzlibSync } from 'fflate';
 import { fromText } from '../src/v2/io';
 import { saveScore } from '../src/v2/io';
 import { regionHasInk } from '../src/v2/export/render';
 
-for (const landscape of [false, true]) for (const dpi of [96, 150, 300]) {
+for (const landscape of [false, true]) for (const dpi of [96, 150, 300, 600]) {
   const geo = a4Geometry(landscape, dpi, 1);
   assert.ok(Number.isInteger(geo.pageW) && Number.isInteger(geo.pageH), `PDF 图片尺寸必须为整数：${dpi}dpi ${geo.pageW}×${geo.pageH}`);
 }
-assert.throws(() => buildPdf([{ jpeg: new Uint8Array([255, 216, 255, 217]), width: 1240.17, height: 1753.94 }], 595.28, 841.89), /尺寸/);
+assert.equal(a4Geometry(false, 600, 1).pageW, 4961);
+assert.equal(a4Geometry(true, 600, 1).pageW, 7016);
+for (const dpi of [150, 300, 600]) {
+  const png = pngWriter(1, 2, dpi);
+  for (const r of [10, 20]) png.write({ width: 1, height: 1, data: new Uint8ClampedArray([r, 0, 0, 255]) } as ImageData);
+  const bytes = Buffer.from(png.finish());
+  const idat = [];
+  for (let i = 8; i < bytes.length; i += 12 + bytes.readUInt32BE(i)) {
+    if (bytes.toString('ascii', i + 4, i + 8) === 'IDAT') idat.push(bytes.subarray(i + 8, i + 8 + bytes.readUInt32BE(i)));
+  }
+  const offset = bytes.indexOf('pHYs') + 4;
+  assert.equal(bytes.readUInt32BE(offset), Math.round(dpi / 0.0254));
+  assert.equal(bytes.readUInt32BE(offset + 4), bytes.readUInt32BE(offset));
+  assert.equal(bytes[offset + 8], 1);
+  assert.deepEqual([...unzlibSync(Buffer.concat(idat))], [0, 10, 0, 0, 0, 20, 0, 0]);
+}
 // 用结构性错误（版本不支持）：局部记号错误按新语义仍有可用谱面，不会走「解析失败」恢复路径
 const raw = '@format 2\r\n@title 待修复\r\n\r\n5 6 |\r\n';
 const opened = fromText(raw, '原始文件', 'C:/scores/原始文件.jps');

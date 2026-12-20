@@ -70,7 +70,7 @@ export interface ExportDialogProps extends ExportNotation {
   };
 }
 
-const DPIS = [150, 300] as const;
+const DPIS = [150, 300, 600] as const;
 const SIDES = [720, 1080, 1440] as const;
 const FPS = [25, 30, 60] as const;
 
@@ -103,7 +103,7 @@ export function ExportDialog({ songName, score: fullScore, visibleLayout, visibl
 
   // PDF 选项
   const [landscape, setLandscape] = useState(false);
-  const [dpi, setDpi] = useState<number>(150);
+  const [dpi, setDpi] = useState<number>(300);
   const pdfLayout = useMemo(() => {
     const k = (visibleOptions?.fontSize ?? score.meta.fontSize ?? DEFAULT_FONT_SIZE) / 21;
     const base = partId === initialPartId && visibleLayout
@@ -155,7 +155,7 @@ export function ExportDialog({ songName, score: fullScore, visibleLayout, visibl
     let pages = 0;
     let layoutError = '';
     let pdfPlan: ReturnType<typeof planExport> | null = null;
-    try { pdfPlan = planExport(score, a4Geometry(landscape, dpi, 1), showTitle, pdfLayout); pages = pdfPlan.plans.length; }
+    try { pdfPlan = planExport(score, a4Geometry(landscape, tab === 'image' && imageFormat === 'png' ? dpi : 150, 1), showTitle, pdfLayout); pages = pdfPlan.plans.length; }
     catch (e) { layoutError = e instanceof Error ? e.message : String(e); }
     const vg = videoGeometry(ratio, shortSide);
     // 滚动横幅的高度与实际导出共用 C 方案排版及缩放。
@@ -179,7 +179,7 @@ export function ExportDialog({ songName, score: fullScore, visibleLayout, visibl
       audio: useAudio,
     });
     return { pages, pdfPlan, layoutError, canvasW, canvasH, seconds, from, to, total };
-  }, [score, pdfLayout, videoLayout, landscape, dpi, showTitle, ratio, shortSide, useAudio, mFrom, mTo, video]);
+  }, [score, pdfLayout, videoLayout, landscape, tab, imageFormat, dpi, showTitle, ratio, shortSide, useAudio, mFrom, mTo, video]);
 
   const pageIndex = Math.min(pdfPage, Math.max(0, preview.pages - 1));
   // PDF 预览缩放：null = 适应窗口（CSS 缩到面板内）；数字 = 相对页面原始像素的倍率。
@@ -257,7 +257,6 @@ export function ExportDialog({ songName, score: fullScore, visibleLayout, visibl
         ...notationOptions,
         name: exportName,
         landscape,
-        dpi,
         layout: pdfLayout,
         showTitle,
         showMeasureNumbers: barsSetting,
@@ -277,6 +276,7 @@ export function ExportDialog({ songName, score: fullScore, visibleLayout, visibl
     const res = await exportScoreImageToFile({
       name: exportName,
       format: imageFormat,
+      dpi,
       dark: videoDark,
       showMeasureNumbers: barsSetting,
       layout: plan.layout,
@@ -409,23 +409,7 @@ export function ExportDialog({ songName, score: fullScore, visibleLayout, visibl
                 </button>
               </div>
             </div>
-            <div className="v2-exp-row">
-              <span>清晰度</span>
-              <div className="v2-view-switch">
-                {DPIS.map((d) => (
-                  <button
-                    key={d}
-                    className={dpi === d ? 'v2-seg is-on' : 'v2-seg'}
-                    onClick={() => setDpi(d)}
-                    disabled={busy}
-                    title={d === 150 ? '够打印，文件小' : '更清晰，文件大约翻两倍'}
-                  >
-                    {d} dpi
-                  </button>
-                ))}
-              </div>
-            </div>
-            <p className="v2-exp-hint">沿用当前谱面的字号、字间距、音符间距和每行小节布局，整行等比适配纸张。清晰度只影响图像质量。</p>
+            <p className="v2-exp-hint">沿用当前谱面的字号、字间距、音符间距和每行小节布局，整行等比适配纸张。PDF 将文字和符号转为矢量轮廓，放大打印保持清晰。</p>
             <div className="v2-exp-row">
               <label className="v2-grace-check">
                 <input
@@ -483,12 +467,12 @@ export function ExportDialog({ songName, score: fullScore, visibleLayout, visibl
           </div>
         ) : tab === 'image' ? (
           <div className="v2-exp-body">
-            <label className="v2-exp-row"><span>格式</span><select value={imageFormat} disabled={busy} onChange={(e) => setImageFormat(e.target.value as 'png' | 'svg')}><option value="png">PNG · 多页拼接长图</option><option value="svg">SVG · 矢量图片</option></select></label>
+            <label className="v2-exp-row"><span>格式</span><select value={imageFormat} disabled={busy} onChange={(e) => setImageFormat(e.target.value as 'png' | 'svg')}><option value="png">PNG · 连续长图</option><option value="svg">SVG · 矢量图片</option></select></label>
             <div className="v2-exp-row"><span>纸向</span><div className="v2-view-switch"><button className={!landscape ? 'v2-seg is-on' : 'v2-seg'} disabled={busy} onClick={() => setLandscape(false)}>纵向</button><button className={landscape ? 'v2-seg is-on' : 'v2-seg'} disabled={busy} onClick={() => setLandscape(true)}>横向</button></div></div>
-            <div className="v2-exp-row"><span>精度</span><div className="v2-view-switch">{[150, 300].map((d) => <button key={d} className={dpi === d ? 'v2-seg is-on' : 'v2-seg'} disabled={busy} onClick={() => setDpi(d)}>{d} dpi</button>)}</div></div>
+            {imageFormat === 'png' && <div className="v2-exp-row"><span>精度</span><div className="v2-view-switch">{DPIS.map((d) => <button key={d} className={dpi === d ? 'v2-seg is-on' : 'v2-seg'} disabled={busy} onClick={() => setDpi(d)}>{d} dpi</button>)}</div></div>}
             <div className="v2-exp-row"><span>外观</span><div className="v2-view-switch"><button className={!videoDark ? 'v2-seg is-on' : 'v2-seg'} disabled={busy} onClick={() => setVideoDark(false)}>浅色</button><button className={videoDark ? 'v2-seg is-on' : 'v2-seg'} disabled={busy} onClick={() => setVideoDark(true)}>深色</button></div></div>
             <div className="v2-exp-row"><label className="v2-grace-check"><input type="checkbox" checked={showTitle} disabled={busy} onChange={(e) => setShowTitle(e.target.checked)} />包含标题</label><label className="v2-grace-check"><input type="checkbox" checked={showBars} disabled={busy} onChange={(e) => setShowBars(e.target.checked)} />显示小节号</label></div>
-            <p className="v2-exp-hint">与 PDF 完全同一套分页排版：每页和 PDF 预览逐像素一致（含页脚），多页纵向拼接成一张。SVG 放大不失真，文字显示使用打开设备上的字体。</p>
+            <p className="v2-exp-hint">{imageFormat === 'png' ? `按 A4 ${landscape ? '横向' : '纵向'}纸宽导出连续长图，宽 ${preview.pdfPlan?.geo.pageW ?? 0} 像素。按原尺寸打印可保持 ${dpi} dpi。` : 'SVG 矢量长图，放大不失真。'}</p>
           </div>
         ) : tab === 'musicxml' ? (
           <div className="v2-exp-body">
@@ -706,7 +690,7 @@ export function ExportDialog({ songName, score: fullScore, visibleLayout, visibl
               {note ||
                 (tab === 'pdf'
                   ? `将导出 ${preview.pages} 页 A4，文件名取歌名`
-                  : tab === 'image' ? `将按 PDF 版式导出 ${imageFormat.toUpperCase()}（多页纵向拼接）`
+                  : tab === 'image' ? `将按 PDF 版式导出 ${imageFormat.toUpperCase()}（连续长图）`
                   : tab === 'musicxml' ? '将导出 .musicxml 乐谱文件（标准 MusicXML 4.0）'
                   : `将录一段 ${preview.canvasW}×${preview.canvasH} 的${
                       videoDark ? '深色' : '浅色'

@@ -1716,7 +1716,7 @@ function paintLine(
       const g = TECHNIQUE_GLYPH[v];
       if (g) run.push({ mark: g.mark, color: theme.tech, flip: g.flip, path: g.path });
     }
-    // 自定义记号：面板里打的 ≤3 个汉字 / 符号，原样写在技法后面
+    // 自定义记号：面板里打的 ≤4 个汉字 / 符号，原样写在技法后面
     if (it.custom) run.push({ mark: it.custom, color: theme.tech });
     // 延长音：弧线加弧线正下方的小圆点（对应 DSL 的 @）
     if (it.fermata) run.push({ mark: '⌒', color: theme.tech, dot: true });

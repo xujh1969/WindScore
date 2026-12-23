@@ -53,7 +53,7 @@ import {
 import type { PlacedItem } from '../src/v2/layout';
 import { applyReseat, reseat } from '../src/v2/reseat';
 import { gapScaleOf, letterGapOf } from '../src/v2/spacing';
-import { assembleParts, conductorBarlineIdOf, namespacePart, partScore, replacePart, scoreParts, withConductor } from '../src/v2/parts';
+import { addPart, assembleParts, conductorBarlineIdOf, namespacePart, partScore, replacePart, scoreParts, withConductor } from '../src/v2/parts';
 import { buildTimeline } from '../src/v2/timeline';
 import { seamlessLoop, steadySustain } from '../src/v2/instrumentSamples';
 import { groupTicks, groupTierBeats } from '../src/v2/meter';
@@ -119,6 +119,7 @@ import {
   toggleTongue,
   setTrillRange,
   setFingering,
+  setNoteMark,
   toggleRepeatBar,
   insertMultibarRest,
   normalizeMultibarRests,
@@ -2802,6 +2803,49 @@ console.log('\n[GB 中实用度记号 · 琶音 / 震音 / 虚小节线 / 散板
     const mid = pickAt(L, bar.x + bar.w / 2, horn.y);
     check('点线正中仍选中线', mid?.mode === 'over', JSON.stringify(mid));
   }
+}
+
+{
+  // 新建空白谱、第一声部还没写音符就新增第二声部：点第一声部的行带必须
+  // 选中第一声部而不是被第二声部覆盖整行的插入盒抢走（用户实测无法编辑第一声部）。
+  console.log('\n[重奏：空声部行带仍可点选编辑]');
+  const empty: Score = {
+    version: 2, format: 3,
+    meta: { title: '未命名曲谱', key: '1=C', beat: '4/4', bpm: 90, fontSize: 24, letterSpacing: -10 },
+    events: [], groups: [],
+  };
+  const added = addPart(empty);
+  const secondWithNote = insertNote(partScore(added, '2'), 0, 5);
+  const doc = assembleParts(added, scoreParts(added).map((p) =>
+    p.id === '2' ? { ...p, events: secondWithNote.events, groups: secondWithNote.groups } : p));
+  const L = layoutScore(doc, { contentWidth: 1400 });
+  const line1 = L.lines.find((ln) => ln.partId === '1')!;
+  const line2 = L.lines.find((ln) => ln.partId === '2')!;
+  check('空第一声部有自己的行', !!line1 && line1.items.length === 0);
+  for (const x of [100, 300, 700]) {
+    const p = pickAt(L, x, line1.y);
+    check(`点空第一声部行带 x=${x} 选中第一声部`, p?.partId === '1' && p.mode === 'insert' && p.cursor === 0, JSON.stringify(p));
+  }
+  const p2 = pickAt(L, 300, line2.y);
+  check('第二声部行带仍选中第二声部', p2?.partId === '2', JSON.stringify(p2));
+  // 通过命中得到的声部写入音符后，两声部都能各自继续命中
+  const editable = insertNote(partScore(doc, pickAt(L, 300, line1.y)!.partId!), 0, 3);
+  const filled = assembleParts(doc, scoreParts(doc).map((p) =>
+    p.id === '1' ? { ...p, events: editable.events, groups: editable.groups } : p));
+  const LF = layoutScore(filled, { contentWidth: 1400 });
+  check('写入后第一声部行带命中自己的音符',
+    LF.lines.find((ln) => ln.partId === '1')?.items.some((it) => pickAt(LF, it.x + 8, LF.lines.find((l) => l.partId === '1')!.y)?.partId === '1'),
+    '第一声部命中失败');
+  check('写入后第二声部行带命中自己的音符',
+    LF.lines.find((ln) => ln.partId === '2')?.items.some((it) => pickAt(LF, it.x + 8, LF.lines.find((l) => l.partId === '2')!.y)?.partId === '2'),
+    '第二声部命中失败');
+  // 提前结束的短声部仍有内容：不能因这条新规则改变原有最近邻回退
+  const shortDoc = parseDsl('@format 3\n@beat 4/4\n\n@part 1 "A"\n1 2 3 4 | 换行\n5 6 7 8 |\n\n@part 2 "B"\n1 2 3 4 |').score!;
+  const LS = layoutScore(shortDoc, { contentWidth: 600 });
+  const shortSecondLines = LS.lines.filter((ln) => ln.partId === '2');
+  check('提前结束声部仍跨多个系统有行', shortSecondLines.length >= 2);
+  const tailLine = shortSecondLines[shortSecondLines.length - 1]!;
+  check('提前结束声部的空行保持原命中口径', pickAt(LS, 120, tailLine.y)?.partId !== '2', JSON.stringify(pickAt(LS, 120, tailLine.y)));
 }
 
 {
@@ -7595,6 +7639,31 @@ console.log('\n[导出不显示换音色标注]');
   check('五线谱绘制同样受开关控制',
     staffSrc.includes('if (showPatchLabel && s.patchAfter !== undefined)')
     && staffSrc.includes('drawBarline(ctx, s, bottom, sp, theme, o.showPatchLabel !== false)'));
+}
+
+console.log('\n[自定义记号放宽到 4 字符]');
+{
+  const four = '花舌长音';
+  const parsed = parseDsl(`@format 3\n@beat 4/4\n\n5[${four}] 6 7 1 ||`);
+  check('4 字符自定义记号解析无错', parsed.errors.length === 0, parsed.errors.join('；'));
+  const note = parsed.score?.events.find((e) => e.kind === 'note');
+  check('4 字符自定义记号进入 note.mark', note?.kind === 'note' && note.mark === four, JSON.stringify(note));
+  const serialized = serializeDsl(parsed.score!);
+  check('4 字符自定义记号可无损序列化', serialized.includes(`5[${four}]`), serialized);
+  const round = parseDsl(serialized);
+  check('4 字符自定义记号导回一致', round.errors.length === 0 && round.score?.events.some((e) => e.kind === 'note' && e.mark === four), round.errors.join('；'));
+
+  const base = parseDsl('@format 3\n@beat 4/4\n\n5 6 7 1 ||').score!;
+  const id = base.events.find((e) => e.kind === 'note')!.id;
+  const withFour = setNoteMark(base, id, four);
+  check('setNoteMark 接受 4 字符', withFour.events.find((e) => e.id === id)?.kind === 'note' && (withFour.events.find((e) => e.id === id) as { mark?: string }).mark === four);
+  check('setNoteMark 拒绝 5 字符', setNoteMark(base, id, '花舌长音啊') === base);
+  check('setNoteMark 拒绝方括号', setNoteMark(base, id, '花舌[音') === base);
+  check('setNoteMark 空串清除记号', (setNoteMark(withFour, id, '') .events.find((e) => e.id === id) as { mark?: string }).mark === undefined);
+  check('4 字符记号进入排版 custom', layoutScore(withFour, { contentWidth: 1400 }).lines.some((ln) => ln.items.some((it) => it.custom === four)));
+
+  const fields = readFileSync(join(process.cwd(), 'src', 'v2', 'ui', 'NoteFields.tsx'), 'utf-8');
+  check('输入框上限与提示文案已放宽到 4', fields.includes('slice(0, 4)') && !fields.includes('slice(0, 3)') && fields.includes('≤4 字') && fields.includes('最多 4 个汉字'));
 }
 
 console.log(failed === 0 ? '\nV2 M0 PASS' : `\nV2 M0 FAIL (${failed})`);

@@ -64,7 +64,7 @@ import { measureNumberMode, parseMeasureNumberMode } from './types';
  */
 // 音级位支持 X/x：无音高音符（打击 / 拍手），小写 x 只在独立记号位生效，
 // 跟在音符后的 x 仍是下滑音后缀（5x）——正则的音级位在前，无歧义。
-const NOTE_RE = /^([v^#b♯♭♮]*)([0-7Xx])([v^]*)(\.{0,2})(?:\/([1-8]))?(-*)(~?)([!=>@HtkVfdmwsxqhrguazR]*)('([0-5]))?(\[[^[\]]{1,3}\])?$/;
+const NOTE_RE = /^([v^#b♯♭♮]*)([0-7Xx])([v^]*)(\.{0,2})(?:\/([1-8]))?(-*)(~?)([!=>@HtkVfdmwsxqhrguazR]*)('([0-5]))?(\[[^[\]]{1,4}\])?$/;
 
 /**
  * 技法记号的后缀字母 → 数据值。
@@ -708,7 +708,7 @@ function parseSingle(text: string, modern = false): ParseResult {
       if (trillEnd) note.trillEnd = true;
       // 指法（GB/T 46845—2025 §7.11.5）：`5'3` = 音 5 用指法 3，画在音符下方小字
       if (fngDigit) note.fingering = fngDigit;
-      // 自定义记号 `5[花舌]`：最多 3 个字符，原样画在音符上方
+      // 自定义记号 `5[花舌]`：最多 4 个字符，原样画在音符上方
       if (custom) note.mark = custom.slice(1, -1);
       // 倚音（不占时值）：挂在这个主音上
       if (gBefore?.length) note.graceBefore = gBefore;
@@ -1419,8 +1419,8 @@ function renderTimed(ev: TimedEvent, tieOut: boolean, modern = false, explicitDu
   const trEnd = n.trillEnd ? 'R' : '';
   // 指法：撇号 + 数字（5'3），写在技法后、自定义记号前（与 NOTE_RE 顺序一致）
   const fng = n.fingering ? `'${n.fingering}` : '';
-  // 自定义记号：方括号包住，最多 3 字符（括号本身不进记号，否则无法 round-trip）
-  const cust = n.mark && /^[^[\]]{1,3}$/.test(n.mark) ? `[${n.mark}]` : '';
+  // 自定义记号：方括号包住，最多 4 字符（括号本身不进记号，否则无法 round-trip）
+  const cust = n.mark && /^[^[\]]{1,4}$/.test(n.mark) ? `[${n.mark}]` : '';
   // 倚音：前倚音写主音前、后倚音写主音后；复倚音连写 {65}
   const gb = n.graceBefore?.length ? `{${n.graceBefore.map(renderGraceNote).join('')}}` : '';
   const ga = n.graceAfter?.length ? `{${n.graceAfter.map(renderGraceNote).join('')}}` : '';

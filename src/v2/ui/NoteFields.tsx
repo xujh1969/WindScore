@@ -293,7 +293,7 @@ export function TechniqueField({ score, setScore, note }: FieldProps) {
           ))}
       </div>
       {/*
-        自定义记号：最多 3 个汉字 / 符号，原样标在音符上方（跟在技法后面）。
+        自定义记号：最多 4 个汉字 / 符号，原样标在音符上方（跟在技法后面）。
         **非受控**输入框（defaultValue + key=note.id）：React 全程不碰 DOM value——
         受控值一改（哪怕是 slice 截断）就会中止中文组曲、把未转换的拼音原样提交。
         写谱只在回车 / 失焦 / 按 ✓ 时发生。
@@ -304,14 +304,14 @@ export function TechniqueField({ score, setScore, note }: FieldProps) {
           ref={markInputRef}
           className="v2-meta-input"
           defaultValue={note.mark ?? ''}
-          placeholder="自定义记号（≤3 字，如：气、滑、花）"
-          title="最多 3 个汉字或符号，原样写在音符上方。清空 = 去掉。回车、点别处或按 ✓ 生效"
+          placeholder="自定义记号（≤4 字，如：气、滑、花、花舌）"
+          title="最多 4 个汉字或符号，原样写在音符上方。清空 = 去掉。回车、点别处或按 ✓ 生效"
           onBlur={(e) => {
-            setScore(setNoteMark(score, note.id, e.currentTarget.value.slice(0, 3)));
+            setScore(setNoteMark(score, note.id, e.currentTarget.value.slice(0, 4)));
           }}
           onKeyDown={(e) => {
             if (e.key !== 'Enter') return;
-            setScore(setNoteMark(score, note.id, e.currentTarget.value.slice(0, 3)));
+            setScore(setNoteMark(score, note.id, e.currentTarget.value.slice(0, 4)));
             markInputRef.current?.blur();
           }}
         />
@@ -320,7 +320,7 @@ export function TechniqueField({ score, setScore, note }: FieldProps) {
           title="确认，写进谱面"
           onMouseDown={(e) => e.preventDefault()}
           onClick={() =>
-            setScore(setNoteMark(score, note.id, (markInputRef.current?.value ?? '').slice(0, 3)))
+            setScore(setNoteMark(score, note.id, (markInputRef.current?.value ?? '').slice(0, 4)))
           }
         >
           ✓

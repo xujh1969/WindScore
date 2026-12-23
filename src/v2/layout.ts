@@ -66,7 +66,7 @@ export interface PlacedItem {
   tongue?: 'T' | 'K';
   /** 电吹管技法记号，可多选，在音符上方横向排列 */
   techniques?: string[];
-  /** 自定义记号（用户在面板里打的 ≤3 字符），原样画在音符上方。
+  /** 自定义记号（用户在面板里打的 ≤4 字符），原样画在音符上方。
    *  不叫 mark——那个名字被 jump 的记号类型占了 */
   custom?: string;
   /** 延长音（弧线加点的 ⌒），画在音符上方 */
@@ -2203,6 +2203,20 @@ function pickSingleAt(layout: LayoutResult, x: number, y: number): LayoutPick | 
     const meterX = it.x + it.w / 2 + 14 * k;
     if (Math.abs(x - meterX) <= 10 * k && Math.abs(y - line.y) <= 20 * k) {
       return { index: it.eventIndex, mode: 'over', cursor: it.eventIndex + 1 };
+    }
+  }
+  // 总谱里某个声部**整首都是空的**（新建空白谱后马上新增第二声部时用户实测）：
+  // 该声部的行没有命中盒，hitTest 的跨声部最近邻会抓到别的声部覆盖整行的
+  // 插入盒（x 从 -1e4 到 1e4），于是点它的行带永远选中别的声部、空声部
+  // 无法编辑。只在「总谱 + 该声部全谱无任何 item」这个窄条件下接管；
+  // 有声部的谱（含提前结束的短声部）完全沿用原有命中逻辑。
+  if (layout.systems) {
+    const half = layout.lineHeight / 2;
+    const band = layout.lines.find((ln) => ln.partId
+      && y >= ln.y - (ln.above ?? half)
+      && y < ln.y - (ln.above ?? half) + (ln.height ?? layout.lineHeight));
+    if (band?.partId && !layout.lines.some((ln) => ln.partId === band.partId && ln.items.length > 0)) {
+      return { index: 0, mode: 'insert', cursor: 0, partId: band.partId };
     }
   }
   const id = hitTest(layout, x, y);

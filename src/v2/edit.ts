@@ -708,12 +708,12 @@ export function setFermata(score: Score, id: string): Score {
 }
 
 /**
- * 自定义记号：面板输入框打的 ≤3 个汉字 / 符号，原样画在音符上方。
+ * 自定义记号：面板输入框打的 ≤4 个汉字 / 符号，原样画在音符上方。
  * 空串 / 超长 / 含方括号都拒绝（括号是 DSL 的定界符，放不进来）。
  */
 export function setNoteMark(score: Score, id: string, v: string | undefined): Score {
   const text = (v ?? '').trim();
-  if (text.length > 3 || /[[\]]/.test(text)) return score;
+  if (text.length > 4 || /[[\]]/.test(text)) return score;
   return {
     ...score,
     events: score.events.map((e) => {

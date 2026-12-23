@@ -91,7 +91,7 @@ export interface NoteEvent extends BaseEvent {
    */
   techniques?: string[];
   /**
-   * 自定义记号：用户在「气息与技法」里随手打的最多 3 个汉字 / 符号，
+   * 自定义记号：用户在「气息与技法」里随手打的最多 4 个汉字 / 符号，
    * 原样画在音符上方（DSL 写 5[滑]）。空 = 没有。
    */
   mark?: string;

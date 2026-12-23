@@ -416,6 +416,9 @@ function parseNote(node: XNode, skipped: Record<string, number>): XNote {
       if (s.attrs.type === 'start') slurStart.push(s.attrs.number ?? '1');
       else if (s.attrs.type === 'stop') slurStop.push(s.attrs.number ?? '1');
     }
+    // 标准 MusicXML 的延音线记法在 <notations><tied>；<tie> 是兼容/发声记法。
+    // 只写 <tied> 不写 <tie> 的导出也必须认得，否则真延音线会丢。
+    if (kids(nt, 'tied').some((t) => t.attrs.type === 'start')) note.tieStart = true;
     if (kids(nt, 'arpeggiate').length) note.arpeggio = true;
     if (kids(nt, 'fermata').length) note.fermata = true;
     if (kid(nt, 'glissando') || kid(nt, 'slide')) bump('滑音线（glissando / slide）');
@@ -934,10 +937,10 @@ interface PartConvertResult {
 }
 
 /**
- * 主旋律提取策略：
- * - 'first'：只取第一声部层（原行为，适合单旋律谱）
- * - 'top'：天空线——所有声部层放到同一时间轴，每个时间片取正在响的最高音；
- *   被更高音打断的长音用延音线接回，无声片段补休止。适合钢琴/吉他等多旋律谱。
+ * 主旋律提取策略（默认 'first' 原样转换；'top' 仅作兼容旧多声部谱的兜底）：
+ * - 'first'：只取主声部层（默认，适合已经分离好主旋律的 MusicXML，如 GPT 生成的谱）
+ * - 'top'：天空线兜底——所有声部层放到同一时间轴，每个时间片取正在响的最高音；
+ *   被更高音打断的长音分段重击，无声片段补休止，延音线只认源谱显式 <tie>/<tied>。
  */
 type MelodyStrategy = 'first' | 'top';
 
@@ -1186,7 +1189,8 @@ function convertPartModel(model: PartModel, warnings: string[], melody: MelodySt
   /**
    * 天空线（主旋律提取）：所有声部层的音符放到同一条时间轴上（拍为单位，
    * 各声部独立推进，和弦成员同起点），把时间轴切成小片，每片取「正在响的最高音」；
-   * 被更高音打断的长音切成片段、用延音线 ~ 接回；完全无声的片段补休止 0。
+   * 被更高音打断的长音切成片段、各自重击；完全无声的片段补休止 0；
+   * 延音线只来自源谱显式的 <tie>/<tied type="start">。
    * 力度 / 渐变等附着记号只落在首片段，收尾记号（]hairpin / ]8）落在末片段。
    */
   const buildSkyline = (raw: XNote[], measureBeats: number | null): XNote[] => {
@@ -1311,8 +1315,9 @@ function convertPartModel(model: PartModel, warnings: string[], melody: MelodySt
         merged.push({ ...s });
       }
     }
-    // 合成输出：片段化长音加延音线；记号只在首/末片段出现一次。
-    // 延音线只能连**同音高**的音符（解析器规定），X / 休止不写延音线；
+    // 合成输出：只保留 MusicXML 显式写的 <tie>/<tied type="start"> 延音线；
+    // 记号只在首/末片段出现一次。相邻同音高的**独立音符**是重击，绝不按音高
+    // 相等自动补 ~（花房姑娘 18 小节起 1 1 1 1 / 2 2 被误连成延音线，用户实测）。
     // 带 ~ 的 token 会被解析器在 ~ 处切开分词，技法/装饰后缀必须省掉（保音准节奏优先）。
     const out: XNote[] = [];
     for (let i = 0; i < merged.length; i += 1) {
@@ -1323,9 +1328,9 @@ function convertPartModel(model: PartModel, warnings: string[], melody: MelodySt
         out.push({ ...n, dur });
         continue;
       }
-      const next = merged[i + 1]?.ev.note;
-      const tie =
-        !n.unpitched && !!next && !next.rest && !next.unpitched && pitchOf(next) === pitchOf(n);
+      // 同一个原音被天空线切成多段时，显式延音线只落在首段；
+      // 其余片段 / 无显式 <tie> 的音符一律不生成延音线。
+      const tie = s.pieceStart && n.tieStart;
       if (s.pieceStart) for (const g of s.ev.graces) out.push(g);
       out.push({
         ...n,
@@ -1567,11 +1572,11 @@ function convertPartModel(model: PartModel, warnings: string[], melody: MelodySt
   if (melody === 'top') {
     if (model.voiceCount > 1)
       warnings.push(
-        `该声部有 ${model.voiceCount} 个声部层，已按「最高音」提取主旋律（天空线）：每个时间片取正在响的最高音，被顶替的长音用延音线接回`,
+        `该声部有 ${model.voiceCount} 个声部层，已按「最高音」提取主旋律（天空线兜底）：每个时间片取正在响的最高音，被顶替的长音按显式延音线接回`,
       );
   } else if (model.multiVoice) {
     warnings.push(
-      `该声部有多个声部层，只转换了第一层（跳过 ${model.skippedByVoice} 个音符）；旋律不在第一层时可改用「合并声部取最高音」`,
+      `该声部有多个声部层，只转换了主声部层（跳过 ${model.skippedByVoice} 个音符）；确实需要合并提取时可勾选「合成主旋律（天空线兜底）」`,
     );
   }
   if (melody === 'first' && model.skippedChord > 0)
@@ -1604,6 +1609,7 @@ export function musicXmlSummary(xml: string): { summary: MusicXmlSummary; errors
  * 把选中的声部转成 .jps 文本。partIds 至少一个（UI 已保证，这里再守一遍）。
  * 多声部走 @format 3 的 @part 结构；单声部直接谱头 + 正文。
  * opts.fallbackTitle：MusicXML 没写标题时用（一般是文件名去扩展名）。
+ * opts.melody：默认 'first'（按所选声部原样转换）；'top' 是天空线兜底，仅供旧多声部谱手动启用。
  */
 export function musicXmlToJps(
   xml: string,
@@ -1621,7 +1627,7 @@ export function musicXmlToJps(
   if (!chosen.length) {
     return { dsl: '', warnings, errors: [...errors, '选择的声部在这份 MusicXML 里不存在'] };
   }
-  const bodies = chosen.map((p) => convertPartModel(p, warnings, opts?.melody ?? 'top'));
+  const bodies = chosen.map((p) => convertPartModel(p, warnings, opts?.melody ?? 'first'));
   const head: string[] = [];
   // 谱中拍号变化（拍N/M）与多声部 @part 都要求 format 3；新谱默认就是 3，统一带上
   head.push('@format 3');

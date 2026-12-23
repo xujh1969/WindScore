@@ -298,7 +298,7 @@ console.log('\n[MusicXML 转译 · 鼓声部（unpitched → X / forward → 休
     </measure>
   </part>
 </score-partwise>`;
-  const { dsl, warnings, errors } = musicXmlToJps(xml, ['P1']);
+  const { dsl, warnings, errors } = musicXmlToJps(xml, ['P1'], { melody: 'top' });
   check('转换无错', errors.length === 0, errors.join('/'));
   check('unpitched → X 无音高音符（含 forward 休止）', dsl.includes('X 0 X-'), dsl);
   const drumFirst = musicXmlToJps(xml, ['P1'], { melody: 'first' });
@@ -344,7 +344,7 @@ console.log('\n[MusicXML 转译 · 主旋律提取（天空线）]');
     </measure>
   </part>
 </score-partwise>`;
-  const { dsl, warnings, errors } = musicXmlToJps(xml, ['P1']);
+  const { dsl, warnings, errors } = musicXmlToJps(xml, ['P1'], { melody: 'top' });
   check('转换无错', errors.length === 0, errors.join('/'));
   check('旋律在第二层 → 取第二层（6- 7-）', dsl.includes('6- 7-'), dsl);
   check('长音被更高音打断 → 分段重击（5 7 5-，延音线只连同音高）', dsl.includes('5 7 5-'), dsl);
@@ -364,7 +364,7 @@ console.log('\n[MusicXML 转译 · 主旋律提取（天空线）]');
   // 同一份谱用「只转第一层」→ 只剩伴奏
   const r2 = musicXmlToJps(xml, ['P1'], { melody: 'first' });
   check('first 策略只取第一层（1 3 5 3）', r2.dsl.includes('1 3 5 3'), r2.dsl);
-  check('first 策略有「只转第一层」告警', r2.warnings.some((w) => w.includes('只转换了第一层')), r2.warnings.join('/'));
+  check('first 策略有「只转换了主声部层」告警', r2.warnings.some((w) => w.includes('只转换了主声部层')), r2.warnings.join('/'));
   check('first 策略产物可解析', parseErrorsOf(r2.dsl).length === 0, parseErrorsOf(r2.dsl).join('/'));
 }
 
@@ -391,7 +391,7 @@ console.log('\n[MusicXML 转译 · 符干方向识别主旋律]');
   check('符干启发：first 策略抓到主旋律层（5 6 7 1^），不是先出现的伴奏', r1.dsl.includes('5 6 7 1^'), r1.dsl);
   check('符干启发：主旋律层判定有告警', r1.warnings.some((w) => w.includes('按符干方向')), r1.warnings.join('/'));
   check('符干启发：first 产物可解析', parseErrorsOf(r1.dsl).length === 0, parseErrorsOf(r1.dsl).join('/'));
-  const rt = musicXmlToJps(xml, ['P1']);
+  const rt = musicXmlToJps(xml, ['P1'], { melody: 'top' });
   check('符干启发：天空线取最高音不变（旋律本来就更高）', rt.dsl.includes('5 6 7 1^'), rt.dsl);
   const errs = parseErrorsOf(rt.dsl);
   check('符干启发：天空线产物可解析', errs.length === 0, errs.join('/'));
@@ -439,7 +439,7 @@ console.log('\n[MusicXML 转译 · 钢琴高低音谱表合并（天空线）]')
     </measure>
   </part>
 </score-partwise>`;
-  const { dsl, warnings, errors } = musicXmlToJps(xml, ['P1']);
+  const { dsl, warnings, errors } = musicXmlToJps(xml, ['P1'], { melody: 'top' });
   check('转换无错', errors.length === 0, errors.join('/'));
   check('小节 1：高音谱表旋律被抓到（5 6 7 1^）', dsl.includes('5 6 7 1^'), dsl);
   check('小节 2：旋律沉到低音谱表仍被抓到（3 2 1 2），低音只留持续长音以下的部分', dsl.includes('3 2 1 2'), dsl);
@@ -451,6 +451,36 @@ console.log('\n[MusicXML 转译 · 钢琴高低音谱表合并（天空线）]')
   check('拍数全部正确', layout.lines.every((l) => l.badges.length === 0), JSON.stringify(layout.lines.flatMap((l) => l.badges)));
   const score = parseDsl(dsl).score!;
   check('round-trip 稳定', serializeDsl(score) === serializeDsl(parseDsl(serializeDsl(score)).score!));
+}
+
+console.log('\n[MusicXML 导入 · 默认原样转换，天空线仅作兜底]');
+{
+  // 主旋律已由外部模型（如 GPT 6.3 Astra）提取成干净 MusicXML 时，默认不该再跑天空线合成：
+  // 天空线会把伴奏层混进来、按时间片改写音符，这正是「不该连音的被连上」类问题的温床。
+  const note = (step: string, oct: number, dur: number, voice: number): string =>
+    `<note><pitch><step>${step}</step><octave>${oct}</octave></pitch><duration>${dur}</duration><voice>${voice}</voice><type>quarter</type></note>`;
+  const xml = `<?xml version="1.0" encoding="UTF-8"?>
+<score-partwise version="4.0">
+  <part-list><score-part id="P1"><part-name>Melody</part-name></score-part></part-list>
+  <part id="P1">
+    <measure number="1">
+      <attributes><divisions>2</divisions><key><fifths>0</fifths></key><time><beats>4</beats><beat-type>4</beat-type></time></attributes>
+      ${note('C', 4, 2, 1)}${note('D', 4, 2, 1)}${note('E', 4, 2, 1)}${note('F', 4, 2, 1)}
+      <backup><duration>8</duration></backup>
+      ${note('G', 4, 2, 2)}${note('A', 4, 2, 2)}${note('B', 4, 2, 2)}${note('C', 5, 2, 2)}
+    </measure>
+  </part>
+</score-partwise>`;
+  const def = musicXmlToJps(xml, ['P1']);
+  const first = musicXmlToJps(xml, ['P1'], { melody: 'first' });
+  const top = musicXmlToJps(xml, ['P1'], { melody: 'top' });
+  check('默认不触发天空线（无「已按最高音提取」告警）', !def.warnings.some((w) => w.includes('已按「最高音」提取主旋律')), def.warnings.join('/'));
+  check('默认与原样转换结果完全一致', def.dsl === first.dsl, `${def.dsl} vs ${first.dsl}`);
+  check('默认产物 = 只取主声部层（1 2 3 4）', def.dsl.includes('1 2 3 4'), def.dsl);
+  check('默认有「只转换了主声部层」提示', def.warnings.some((w) => w.includes('只转换了主声部层')), def.warnings.join('/'));
+  check('天空线兜底仍可用（取最高音 5 6 7 1^）', top.dsl.includes('5 6 7 1^'), top.dsl);
+  check('天空线兜底有相应告警', top.warnings.some((w) => w.includes('已按「最高音」提取主旋律')), top.warnings.join('/'));
+  check('两种策略产物都可干净重解析', parseErrorsOf(def.dsl).length === 0 && parseErrorsOf(top.dsl).length === 0);
 }
 
 console.log('\n[MusicXML 转译 · 调号与首调转换]');
@@ -708,6 +738,40 @@ console.log('\n[Score → MusicXML 导出 · 往返 regress]');
     const back = musicXmlToJps(xml, ids);
     check('含歌词的 XML 仍可无错导入', back.errors.length === 0, back.errors.slice(0, 2).join('/'));
   }
+}
+
+{
+  // 花房姑娘 18 小节起：相邻同音高的独立八分音符（重击，无 <tie>/<tied>）
+  // 曾因天空线「按音高相等补 ~」被误连成延音线；连音线按钮只管 ( ) 连音线，
+  // 于是用户点按钮只会再加一条弧而不是取消。延音线必须只认源谱显式声明。
+  console.log('\n[MusicXML 延音线：只认显式 <tie>/<tied>，不按同音高臆造]');
+  const note = (step: string, oct: number, dur: number, voice = 1, extra = ''): string =>
+    `<note><pitch><step>${step}</step><octave>${oct}</octave></pitch><duration>${dur}</duration><voice>${voice}</voice><type>eighth</type>${extra}</note>`;
+  const xml = `<?xml version="1.0" encoding="UTF-8"?>
+<score-partwise version="4.0">
+  <part-list><score-part id="P1"><part-name>主旋律</part-name></score-part></part-list>
+  <part id="P1">
+    <measure number="1">
+      <attributes><divisions>2</divisions><key><fifths>1</fifths></key><time><beats>4</beats><beat-type>4</beat-type></time></attributes>
+      <note><rest/><duration>1</duration><voice>1</voice><type>eighth</type></note>
+      ${note('G', 4, 1)}${note('G', 4, 1)}${note('G', 4, 1)}${note('G', 4, 1)}
+      ${note('B', 3, 1)}${note('B', 3, 1)}${note('B', 3, 1)}
+    </measure>
+    <measure number="2">
+      ${note('C', 4, 1, 1, '<tie type="start"/><notations><tied type="start"/></notations>')}
+      ${note('C', 4, 1, 1, '<tie type="stop"/><notations><tied type="stop"/></notations>')}
+      ${note('C', 4, 1)}${note('C', 4, 1)}
+      ${note('C', 4, 1)}${note('C', 4, 1)}${note('C', 4, 1)}${note('C', 4, 1)}
+    </measure>
+  </part>
+</score-partwise>`;
+  const { dsl, errors } = musicXmlToJps(xml, ['P1']);
+  check('导入无错', errors.length === 0, errors.join('/'));
+  check('相邻同音高重击不生成延音线（18 小节 1 1 1 1 / 2 2）', !/~/.test(dsl.split('|')[0] ?? ''), dsl);
+  check('显式 <tie>/<tied> 的延音线仍保留（且只有 1 处）', (dsl.match(/~/g) ?? []).length === 1, dsl);
+  check('无显式声明的重复 C 也不补延音线', (dsl.split('|')[1]?.match(/~/g) ?? []).length === 1, dsl);
+  const parsedTies = parseDsl(dsl);
+  check('产物可干净重解析', parsedTies.errors.length === 0 && !!parsedTies.score, parsedTies.errors.join('/'));
 }
 
 console.log(`\n${bad === 0 ? 'MUSICXML PASS' : `MUSICXML FAIL (${bad})`}`);

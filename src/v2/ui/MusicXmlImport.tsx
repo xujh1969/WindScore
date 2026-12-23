@@ -24,6 +24,9 @@ export function MusicXmlImport() {
   const [fileName, setFileName] = useState('');
   const [summary, setSummary] = useState<MusicXmlSummary | null>(null);
   const [selected, setSelected] = useState<Set<string>>(new Set());
+  // 默认关闭天空线：现在主旋律可直接由外部模型提取成 MusicXML，按所选声部原样转换即可；
+  // 这个开关只作为兼容旧多声部/钢琴谱的兜底。
+  const [skyline, setSkyline] = useState(false);
   const [result, setResult] = useState<{ dsl: string; warnings: string[]; errors: string[] } | null>(null);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState('');
@@ -76,7 +79,10 @@ export function MusicXmlImport() {
     // 转译是同步的纯计算；包一层 setTimeout 让按钮先画出按下态（大谱会有可感知的停顿）
     setTimeout(() => {
       try {
-        setResult(musicXmlToJps(xmlText(), [...selected], { fallbackTitle: fileName.replace(/\.(musicxml|xml|mxl)$/i, '') }));
+        setResult(musicXmlToJps(xmlText(), [...selected], {
+          fallbackTitle: fileName.replace(/\.(musicxml|xml|mxl)$/i, ''),
+          melody: skyline ? 'top' : 'first',
+        }));
       } catch (e) {
         setMsg(`转换失败：${String(e instanceof Error ? e.message : e)}`);
       }
@@ -224,6 +230,21 @@ export function MusicXmlImport() {
                 </button>
               </div>
             </div>
+            <div className="v2-field">
+              <label
+                className={`v2-btn${skyline ? ' is-on' : ''}`}
+                style={{ cursor: 'pointer' }}
+                title="默认关闭：按所选声部原样转换。只有旧的多声部 / 钢琴谱没分出主旋律时才勾选，按每个时间片的最高音合成一条主旋律"
+              >
+                <input
+                  type="checkbox"
+                  checked={skyline}
+                  onChange={(e) => setSkyline(e.target.checked)}
+                  style={{ marginRight: 6, verticalAlign: '-1px' }}
+                />
+                合成主旋律（天空线兜底，默认关闭）
+              </label>
+            </div>
             <button className="v2-btn v2-btn--primary ws-xml-convert" disabled={selected.size === 0 || busy} onClick={convert}>
               转换为 .jps
             </button>
@@ -257,7 +278,8 @@ export function MusicXmlImport() {
           <p>
             支持调号、拍号、速度、变音、高低八度、延音线、连线、连音、反复、房子、弱起、跳音、力度、
             渐强渐弱、8va/8vb、颤音、震音、琶音、打击乐（转 X 无音高音符）等常见记号；
-            多声部层、跨拍连音、歌词、滑音线、跳转记号等暂不支持（会转成近似或跳过，并在转换后列出）。
+            多声部层默认只转换主声部层（旧多声部谱没分出主旋律时，可勾选「合成主旋律（天空线兜底）」）；
+            跨拍连音、歌词、滑音线、跳转记号等暂不支持（会转成近似或跳过，并在转换后列出）。
           </p>
         </details>
       </main>

@@ -1928,18 +1928,23 @@ function paintLine(
   ctx.fillStyle = theme.ink;
   ctx.textAlign = 'center';
   const lyricY = y + (line.lyricYOff ?? (line.hairpins?.length ? 74 : 34) * M.k);
+  const lyricColor = (verse: number): string | undefined => line.lyricColors?.[verse] || undefined;
   for (const it of line.items) if (it.kind === 'note' && it.lyrics) {
     // 锚到**数字字形中心**（与 drawGlyph 的 gx+gw/2、五线谱 staff.ts 同口径）。
     // 旧版锚在 it.x + 4*k，比数字中心左了约 7.5*k，用户实测「歌词比音符偏左」。
     // 词组仍以该点居中并在本音格宽内压缩，避免覆盖下一音。
     const cx = noteDigitCenter(it, M.glyph);
-    it.lyrics.forEach((word, verse) => { if (word) paintLyricText(ctx, word, cx, lyricY + verse * lyricStep); });
+    it.lyrics.forEach((word, verse) => {
+      if (!word) return;
+      ctx.fillStyle = lyricColor(verse) ?? theme.ink;
+      paintLyricText(ctx, word, cx, lyricY + verse * lyricStep);
+    });
   }
   ctx.textAlign = 'left';
   ctx.font = M.font;
 
   ctx.strokeStyle = theme.ink;
-  paintLyricLines(ctx, line.lyricLines, verse => lyricY + verse * lyricStep, lyricFont);
+  paintLyricLines(ctx, line.lyricLines, verse => lyricY + verse * lyricStep, lyricFont, lyricColor);
 
   // 连线（上方弧线）。链上有气息 / 技法字母（layout 的 tight=false）时，
   // 按字母**实际墨顶**贴着让位：弧线经过字母处压在字母上方 3k，两端仍贴音符；

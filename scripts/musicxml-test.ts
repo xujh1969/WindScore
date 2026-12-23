@@ -737,7 +737,55 @@ console.log('\n[Score → MusicXML 导出 · 往返 regress]');
     const ids = musicXmlSummary(xml).summary.parts.map((x) => x.id);
     const back = musicXmlToJps(xml, ids);
     check('含歌词的 XML 仍可无错导入', back.errors.length === 0, back.errors.slice(0, 2).join('/'));
+    check('歌词还原为「歌词1:」轨道', back.dsl.includes('歌词1: 啊 呀 哦 啦'), back.dsl);
+    const reparsed = back.dsl ? parseDsl(back.dsl).score : null;
+    const backLyrics = reparsed?.events.filter((e) => e.kind === 'note' && e.lyrics?.[0]).map((e) => e.kind === 'note' ? e.lyrics?.[0] : '') ?? [];
+    check('往返后逐音歌词保持', JSON.stringify(backLyrics) === JSON.stringify(['啊', '呀', '哦', '啦']), backLyrics.join('/'));
+    check('往返后无「歌词已忽略」告警', !back.warnings.some((w) => w.includes('歌词')), back.warnings.join('/'));
   }
+}
+
+console.log('\n[MusicXML 歌词导入：歌词轨道、多段、连字/延唱、休止不占位]');
+{
+  const note = (step: string, oct: number, dur: number, lyric = '', extra = ''): string =>
+    `<note><pitch><step>${step}</step><octave>${oct}</octave></pitch><duration>${dur}</duration><voice>1</voice><type>quarter</type>${lyric}${extra}</note>`;
+  const ly = (verse: number, text: string, syllabic?: string, extend = ''): string =>
+    `<lyric number="${verse}">${syllabic ? `<syllabic>${syllabic}</syllabic>` : ''}<text>${text}</text>${extend}</lyric>`;
+  const xml = `<?xml version="1.0" encoding="UTF-8"?>
+<score-partwise version="4.0">
+  <part-list><score-part id="P1"><part-name>V</part-name></score-part></part-list>
+  <part id="P1">
+    <measure number="1">
+      <attributes><divisions>2</divisions><key><fifths>0</fifths></key><time><beats>4</beats><beat-type>4</beat-type></time></attributes>
+      <note><rest/><duration>2</duration><voice>1</voice><type>quarter</type>${ly(1, '前奏')}</note>
+      ${note('C', 4, 2, ly(1, '我', 'begin'))}
+      ${note('D', 4, 2, ly(1, '独', 'end'))}
+      ${note('E', 4, 2, ly(1, '走', '', '<extend type="start"/>'))}
+      ${note('F', 4, 2, ly(2, '呀'))}
+    </measure>
+    <measure number="2">
+      ${note('G', 4, 2, ly(1, '过'))}
+      ${note('A', 4, 2, ly(2, '哦'))}
+      ${note('B', 4, 2, ly(1, '天 空', undefined, ''))}
+      ${note('C', 5, 2, ly(1, '|'))}
+    </measure>
+  </part>
+</score-partwise>`;
+  const { dsl, warnings, errors } = musicXmlToJps(xml, ['P1']);
+  check('导入无错', errors.length === 0, errors.join('/'));
+  check('无「歌词已忽略」告警', !warnings.some((w) => w.includes('歌词')), warnings.join('/'));
+  check('第一段歌词按音符格对齐（休止不占位；空格与 | 自动加引号）', /歌词1: 我 独 走 _ 过 _ "天 空" "\|"/.test(dsl), dsl);
+  check('第二段歌词也生成独立行', /歌词2: _ _ _ 呀 _ 哦/.test(dsl), dsl);
+  check('连字线写进「歌词线1:」', /歌词线1: 1-/.test(dsl), dsl);
+  check('延唱线写进「歌词线1:」', /歌词线1:[\s\S]*4~/.test(dsl), dsl);
+  const p = parseDsl(dsl);
+  check('产物可干净重解析', p.errors.length === 0 && !!p.score, p.errors.join('/'));
+  const notes = p.score?.events.filter((e) => e.kind === 'note') ?? [];
+  check('逐音歌词挂载正确', notes.filter((e) => e.kind === 'note' && e.lyrics?.[0] === '我').length === 1
+    && notes.some((e) => e.kind === 'note' && e.lyrics?.[0] === '天 空')
+    && notes.some((e) => e.kind === 'note' && e.lyrics?.[0] === '|'), JSON.stringify(notes.map((e) => e.kind === 'note' ? e.lyrics : null)));
+  check('连字/延唱线解析回 NoteEvent', notes.some((e) => e.kind === 'note' && e.lyricLinks?.[0] === 'hyphen')
+    && notes.some((e) => e.kind === 'note' && e.lyricLinks?.[0] === 'extend'), 'missing links');
 }
 
 {

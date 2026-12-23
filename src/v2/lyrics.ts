@@ -6,15 +6,27 @@ export function lyricTrackNames(score: Pick<Score, 'events' | 'part'>): string[]
   return Array.from({ length: count }, (_, i) => score.part?.lyricNames?.[i] ?? `第 ${i + 1} 段歌词`);
 }
 
-export function addLyricTrack(score: Score, partId: string, name: string): Score {
-  return assembleParts(score, scoreParts(score).map((p) => p.id === partId
-    ? { ...p, lyricNames: [...lyricTrackNames({ events: p.events, part: p }), name] } : p));
+/** 歌词行颜色与 lyricNames 对齐；缺的段补 null（= 跟随主题墨色）。 */
+const normalizeLyricColors = (count: number, colors: (string | null)[] | undefined): (string | null)[] =>
+  Array.from({ length: count }, (_, i) => colors?.[i] ?? null);
+
+export function addLyricTrack(score: Score, partId: string, name: string, color?: string): Score {
+  return assembleParts(score, scoreParts(score).map((p) => {
+    if (p.id !== partId) return p;
+    const names = lyricTrackNames({ events: p.events, part: p });
+    return {
+      ...p,
+      lyricNames: [...names, name],
+      ...(color || p.lyricColors ? { lyricColors: [...normalizeLyricColors(names.length, p.lyricColors), color ?? null] } : {}),
+    };
+  }));
 }
 
 export function removeLyricTrack(score: Score, partId: string, verse: number): Score {
   return assembleParts(score, scoreParts(score).map((p) => p.id === partId ? {
     ...p,
     lyricNames: lyricTrackNames({ events: p.events, part: p }).filter((_, i) => i !== verse),
+    ...(p.lyricColors ? { lyricColors: normalizeLyricColors(lyricTrackNames({ events: p.events, part: p }).length, p.lyricColors).filter((_, i) => i !== verse) } : {}),
     events: p.events.map((e) => {
       if (e.kind !== 'note') return e;
       const lyrics = (e.lyrics ?? []).filter((_, i) => i !== verse);
@@ -26,14 +38,18 @@ export function removeLyricTrack(score: Score, partId: string, verse: number): S
 }
 
 /** 更换关联声部时按主音顺序对应；不足以容纳现有文字时保留原谱并提示。 */
-export function configureLyricTrack(score: Score, partId: string, verse: number, name: string, targetId: string): { score: Score; verse: number; error?: string } {
+export function configureLyricTrack(score: Score, partId: string, verse: number, name: string, targetId: string, color?: string): { score: Score; verse: number; error?: string } {
   const parts = scoreParts(score);
   const source = parts.find((p) => p.id === partId)!;
   if (partId === targetId) return { verse, score: assembleParts(score, parts.map((p) => {
     if (p.id !== partId) return p;
     const names = lyricTrackNames({ events: p.events, part: p });
     names[verse] = name;
-    return { ...p, lyricNames: names };
+    return {
+      ...p,
+      lyricNames: names,
+      ...(p.lyricColors || color !== undefined ? { lyricColors: normalizeLyricColors(names.length, p.lyricColors).map((c, i) => i === verse ? color ?? null : c) } : {}),
+    };
   })) };
   const target = parts.find((p) => p.id === targetId)!;
   const names = lyricTrackNames({ events: target.events, part: target });
@@ -55,7 +71,7 @@ export function configureLyricTrack(score: Score, partId: string, verse: number,
       while (lyricLinks.length < names.length) lyricLinks.push(null);
       lyricLinks[names.length] = links[index++] ?? null;
       return { ...e, lyrics, ...(lyricLinks.some(Boolean) ? { lyricLinks } : {}) };
-    }) };
+    }), ...(target.lyricColors || color ? { lyricColors: [...normalizeLyricColors(names.length, target.lyricColors), color ?? null] } : {}) };
   })) };
 }
 

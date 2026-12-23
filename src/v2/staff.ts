@@ -157,6 +157,8 @@ export interface StaffLayout {
    * 只要不是 none 就得给小节号那条带留行距，绘制层再按模式筛线。
    */
   measureNumberMode: MeasureNumberMode;
+  /** 各歌词行文字颜色（hex）；null / 缺省 = 主题墨色。来自 score.part.lyricColors */
+  lyricColors?: (string | null)[];
 }
 
 /** 谱表第 step 格的 y：整体以**行中线**为谱表中心线对称 */
@@ -582,6 +584,7 @@ export function buildStaffLayout(score: Score, layout: LayoutResult, mode: Staff
     title: layout.title,
     beat: score.meta.beat,
     measureNumberMode: measureNumberMode(score.meta),
+    ...(score.part?.lyricColors?.some((c) => c) ? { lyricColors: score.part.lyricColors } : {}),
   };
   for (const part of parts) {
     const rows = lines.filter(line => (line.partId ?? parts[0].id) === part.id);

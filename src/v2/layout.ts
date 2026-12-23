@@ -226,6 +226,8 @@ export interface PlacedVolta {
 
 export interface LayoutLine {
   lyricLines?: LyricLine[];
+  /** 各歌词行文字颜色（hex）；null / 缺省 = 主题墨色。来自 score.part.lyricColors，随总谱行 spread 透传。 */
+  lyricColors?: (string | null)[];
   index: number;
   y: number;
   /** 本行行带高度；未提供时使用 LayoutResult.lineHeight（总谱/五线谱）。 */
@@ -1833,6 +1835,7 @@ export function layoutScore(score: Score, opts: LayoutOptions): LayoutResult {
     }),
   })), lyricFont);
   lines.forEach((line, i) => { if (lyricLines[i].length) line.lyricLines = lyricLines[i]; });
+  if (score.part?.lyricColors?.some((c) => c)) lines.forEach((line) => { line.lyricColors = score.part!.lyricColors; });
   const cues = placeCueStaves(score, { lines, lineHeight, unit, fontSize });
   return {
     lines,

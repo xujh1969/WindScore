@@ -273,13 +273,31 @@ export function MusicXmlImport() {
             打开 Muscriptor ↗
           </a>
         </div>
+        <div className="ws-xml-tip">
+          <strong>有 ChatGPT 或 Codex？可以直接从 mp3 一步到谱：</strong>
+          给它们添加{' '}
+          <a href="https://github.com/xujh1969/ewi-score" target="_blank" rel="noreferrer">
+            github.com/xujh1969/ewi-score
+          </a>{' '}
+          这个 skill，然后把歌曲的 <code>mp3</code> 文件传过去——它会分离人声、
+          得到纯净伴奏，并生成主旋律的 <code>musicxml</code> 文件，回来本页直接导入。
+          <a
+            className="ws-xml-tip-btn"
+            href="https://github.com/xujh1969/ewi-score"
+            target="_blank"
+            rel="noreferrer"
+          >
+            打开 ewi-score ↗
+          </a>
+        </div>
         <details className="ws-xml-more">
           <summary>支持的记号与已知限制</summary>
           <p>
             支持调号、拍号、速度、变音、高低八度、延音线、连线、连音、反复、房子、弱起、跳音、力度、
-            渐强渐弱、8va/8vb、颤音、震音、琶音、打击乐（转 X 无音高音符）等常见记号；
+            渐强渐弱、8va/8vb、颤音、震音、琶音、打击乐（转 X 无音高音符）、歌词（转成独立的「歌词N:」轨道，
+            含连字 / 延唱线）等常见记号；
             多声部层默认只转换主声部层（旧多声部谱没分出主旋律时，可勾选「合成主旋律（天空线兜底）」）；
-            跨拍连音、歌词、滑音线、跳转记号等暂不支持（会转成近似或跳过，并在转换后列出）。
+            跨拍连音、滑音线、跳转记号等暂不支持（会转成近似或跳过，并在转换后列出）。
           </p>
         </details>
       </main>

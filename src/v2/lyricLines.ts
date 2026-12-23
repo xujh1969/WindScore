@@ -66,18 +66,29 @@ export function projectLyricLines(events: Event[], rows: LyricRow[], fontSize: n
   return result;
 }
 
-export function paintLyricLines(ctx: CanvasRenderingContext2D, lines: LyricLine[] | undefined, y: (verse: number) => number, fontSize: number): void {
+export function paintLyricLines(
+  ctx: CanvasRenderingContext2D,
+  lines: LyricLine[] | undefined,
+  y: (verse: number) => number,
+  fontSize: number,
+  /** 各段歌词的颜色；返回 undefined 时沿用调用方先设好的默认描边色 */
+  verseColor?: (verse: number) => string | undefined,
+): void {
   if (!lines?.length) return;
   ctx.save();
+  const fallback = ctx.strokeStyle;
   ctx.lineWidth = Math.max(.9, fontSize * .065);
-  ctx.beginPath();
   for (const line of lines) {
+    const color = verseColor?.(line.verse);
+    if (color) ctx.strokeStyle = color;
+    else ctx.strokeStyle = fallback;
+    ctx.beginPath();
     if (line.kind === 'extend') {
       ctx.moveTo(line.x0, y(line.verse) + fontSize * .4);
       ctx.lineTo(line.x1, y(line.verse) + fontSize * .4);
     } else {
       const width = line.x1 - line.x0;
-      if (width < fontSize * .25) continue;
+      if (width < fontSize * .25) { if (color) ctx.strokeStyle = fallback; continue; }
       const count = Math.max(1, Math.ceil(width / (fontSize * 2.8)));
       const dash = Math.min(fontSize * .45, width * .65 / count);
       for (let i = 0; i < count; i++) {
@@ -85,6 +96,8 @@ export function paintLyricLines(ctx: CanvasRenderingContext2D, lines: LyricLine[
         ctx.moveTo(x - dash / 2, y(line.verse)); ctx.lineTo(x + dash / 2, y(line.verse));
       }
     }
+    ctx.stroke();
+    if (color) ctx.strokeStyle = fallback;
   }
-  ctx.stroke(); ctx.restore();
+  ctx.restore();
 }

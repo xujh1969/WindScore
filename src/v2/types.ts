@@ -504,6 +504,11 @@ export interface PartInfo {
   patchOctave?: number;
   /** 关联此演奏声部的歌词行名称；数组位置与音符 lyrics 段号一致。 */
   lyricNames?: string[];
+  /**
+   * 各歌词行的文字颜色（hex，如 '#e6194b'）；null / 缺省 = 跟随主题墨色。
+   * 数组位置与 lyricNames 一致；只在有非空颜色时随 @lyricColors 序列化。
+   */
+  lyricColors?: (string | null)[];
   /** 只决定五线谱的书写音高，不改变已有简谱的实际发声音高。 */
   staffInstrument?: import('./pitch').StaffInstrument;
   staffClef?: import('./pitch').StaffClefSetting;

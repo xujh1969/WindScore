@@ -4,6 +4,12 @@ import { addPart, assembleParts, scoreParts } from '../parts';
 import { addLyricTrack, configureLyricTrack, lyricTrackNames, removeLyricTrack } from '../lyrics';
 import type { Score } from '../types';
 
+/** 歌词行预设色板：常用的高亮色，另配自定义取色器自由调 */
+const LYRIC_PALETTE = [
+  '#e5484d', '#f76b15', '#ffc53d', '#30a46c', '#12a594', '#0090ff',
+  '#3e63dd', '#8e4ec6', '#d6409f', '#ad7f58', '#8b8d98', '#111111',
+];
+
 export function TrackDialog({ score, partId, verse, remove, onClose, onSave }: {
   score: Score; partId: string; verse?: number; remove?: boolean;
   onClose: () => void; onSave: (score: Score, partId: string, verse: number | null) => void;
@@ -13,6 +19,8 @@ export function TrackDialog({ score, partId, verse, remove, onClose, onSave }: {
   const [type, setType] = useState<'part' | 'lyrics'>(verse === undefined ? 'part' : 'lyrics');
   const [targetId, setTargetId] = useState(partId);
   const [name, setName] = useState(verse === undefined ? `声部 ${parts.length + 1}` : lyricTrackNames({ events: source.events, part: source })[verse]);
+  // 歌词行文字颜色（'' = 默认墨色）；配置窗口的调色盘 + 自定义取色器
+  const [color, setColor] = useState(verse !== undefined ? source.lyricColors?.[verse] ?? '' : '');
   const [error, setError] = useState('');
   const target = parts.find((p) => p.id === targetId)!;
   const names = lyricTrackNames({ events: target.events, part: target });
@@ -39,9 +47,9 @@ export function TrackDialog({ score, partId, verse, remove, onClose, onSave }: {
           const added = scoreParts(next);
           const id = added[added.length - 1].id;
           onSave(assembleParts(next, added.map((p) => p.id === id ? { ...p, name: name.trim() } : p)), id, null);
-        } else if (verse === undefined) onSave(addLyricTrack(score, targetId, name.trim()), targetId, names.length);
+        } else if (verse === undefined) onSave(addLyricTrack(score, targetId, name.trim(), color || undefined), targetId, names.length);
         else {
-          const result = configureLyricTrack(score, partId, verse, name.trim(), targetId);
+          const result = configureLyricTrack(score, partId, verse, name.trim(), targetId, color || undefined);
           if (result.error) { setError(result.error); return; }
           onSave(result.score, targetId, result.verse);
         }
@@ -56,6 +64,38 @@ export function TrackDialog({ score, partId, verse, remove, onClose, onSave }: {
             <label>{type === 'lyrics' ? '歌词行名称' : '声部名称'}<input autoFocus={verse !== undefined} required maxLength={32} value={name} onChange={(e) => setName(e.target.value)} /></label>
             {type === 'lyrics' ? <>
               <label>关联声部<select value={targetId} onChange={(e) => { setTargetId(e.target.value); setError(''); }}>{parts.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}</select></label>
+              <div className="v2-field">
+                <span className="v2-field-label">文字颜色</span>
+                <div className="v2-color-row" role="radiogroup" aria-label="歌词文字颜色">
+                  <button
+                    type="button"
+                    className={`v2-color-default${!color ? ' is-on' : ''}`}
+                    aria-pressed={!color}
+                    title="默认颜色（跟随主题墨色）"
+                    onClick={() => setColor('')}
+                  >默认</button>
+                  {LYRIC_PALETTE.map((c) => (
+                    <button
+                      key={c}
+                      type="button"
+                      className={`v2-color-swatch${color.toLowerCase() === c ? ' is-on' : ''}`}
+                      style={{ background: c }}
+                      aria-label={`颜色 ${c}`}
+                      aria-pressed={color.toLowerCase() === c}
+                      title={c}
+                      onClick={() => setColor(c)}
+                    />
+                  ))}
+                  <input
+                    type="color"
+                    className="v2-color-custom"
+                    aria-label="自定义颜色"
+                    title="自定义颜色"
+                    value={/^#[0-9a-fA-F]{6}$/.test(color) ? color : '#e5484d'}
+                    onChange={(e) => setColor(e.target.value)}
+                  />
+                </div>
+              </div>
               <p className="v2-parts-hint">歌词跟随关联声部的音符，不参与发声。{verse !== undefined ? '更换声部后按主音顺序对应。' : '添加后可直接点击谱面的歌词格开始输入。'}</p>
             </> : null}
             {full ? <p className="v2-exp-err" role="alert">此声部已有六条歌词行，请选择其他声部。</p> : null}

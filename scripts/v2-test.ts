@@ -54,6 +54,7 @@ import type { PlacedItem } from '../src/v2/layout';
 import { applyReseat, reseat } from '../src/v2/reseat';
 import { gapScaleOf, letterGapOf } from '../src/v2/spacing';
 import { addPart, assembleParts, conductorBarlineIdOf, namespacePart, partScore, replacePart, scoreParts, withConductor } from '../src/v2/parts';
+import { addLyricTrack, configureLyricTrack, removeLyricTrack } from '../src/v2/lyrics';
 import { buildTimeline } from '../src/v2/timeline';
 import { seamlessLoop, steadySustain } from '../src/v2/instrumentSamples';
 import { groupTicks, groupTierBeats } from '../src/v2/meter';
@@ -1158,6 +1159,39 @@ console.log('\n[歌词 · 与音符数字对齐]');
     && !layoutSrc.includes('leftAligned: true'));
   // paintLayout 把模块级 M 切成了 22px，复位给后面按 21px 基准写死的断言
   resetPaintMetrics();
+}
+
+console.log('\n[歌词轨道 · 文字颜色与空格占位不显示]');
+{
+  const dsl = '@format 3\n@title t\n@beat 4/4\n@part 1 "A"\n5 6 7 1^ |\n@lyricNames ["第一段", "第二段"]\n@lyricColors ["#e5484d", null]\n歌词1: 啊 呀 哦 啦\n歌词2: _ _ 呗 唔\n';
+  const p = parseDsl(dsl);
+  check('带颜色的歌词谱解析无错', !!p.score && p.errors.length === 0, p.errors.join('/'));
+  check('@lyricColors 解析进 part', p.score?.part?.lyricColors?.[0] === '#e5484d' && p.score?.part?.lyricColors?.[1] === null,
+    JSON.stringify(p.score?.part?.lyricColors));
+  const round = parseDsl(serializeDsl(p.score!));
+  check('颜色随序列化往返保持', serializeDsl(p.score!).includes('@lyricColors ["#e5484d",null]')
+    && round.score?.part?.lyricColors?.[0] === '#e5484d', serializeDsl(p.score!));
+  const bad = parseDsl('@format 3\n@part 1 "A"\n5 |\n@lyricColors ["red"]\n');
+  check('非 hex 颜色被拒', bad.errors.some((e) => e.includes('@lyricColors')), bad.errors.join('/'));
+  const laid = layoutScore(parseDsl(dsl).score!, { contentWidth: 1200 });
+  check('排版行携带歌词颜色', laid.lines[0].lyricColors?.[0] === '#e5484d', JSON.stringify(laid.lines[0].lyricColors));
+  // lyrics.ts 的轨道操作维护颜色对齐
+  const base = parseDsl('@format 3\n@title t\n@beat 4/4\n@part 1 "A"\n5 6 |\n歌词1: 呀 唔\n').score!;
+  const colored = addLyricTrack(base, '1', '第二段', '#12a594');
+  check('新增歌词行携带颜色（与名称对齐）', colored.part?.lyricColors?.[1] === '#12a594' && (colored.part?.lyricColors?.length ?? 0) === 2,
+    JSON.stringify(colored.part?.lyricColors));
+  const removed = removeLyricTrack(colored, '1', 0);
+  check('删除歌词行同步移除颜色', removed.part?.lyricColors?.[0] === '#12a594' && (removed.part?.lyricColors?.length ?? 0) === 1,
+    JSON.stringify(removed.part?.lyricColors));
+  const recolored = configureLyricTrack(colored, '1', 1, '第二段', '1', undefined);
+  check('配置窗口选「默认」清掉颜色', recolored.score.part?.lyricColors?.[1] === null, JSON.stringify(recolored.score.part?.lyricColors));
+  // 展开源码断言：绘制 / 输入格 / 占位
+  const cellSrc = readFileSync(join(process.cwd(), 'src/v2/ui/LyricCell.tsx'), 'utf8');
+  const paintSrc = readFileSync(join(process.cwd(), 'src/v2/paint.ts'), 'utf8');
+  const lyricLinesSrc = readFileSync(join(process.cwd(), 'src/v2/lyricLines.ts'), 'utf8');
+  check('空歌词格不再显示圆点占位', cellSrc.includes("placeholder={connection === 'extend' ? '延' : ''}") && !cellSrc.includes(": '·'"), '');
+  check('简谱歌词按轨道颜色绘制', paintSrc.includes('lyricColor(verse) ?? theme.ink'), '');
+  check('连字 / 延唱线跟随轨道颜色', lyricLinesSrc.includes('verseColor?.(line.verse)'), '');
 }
 
 console.log('\n[选区 · 删除所选按钮]');

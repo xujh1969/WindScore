@@ -16,7 +16,8 @@
  *    速度 → @bpm 与线后 `速n`；反复 → `|:` / `:|`（times>2 写 `:|n`）；终止线 `||`；
  *    房子 <ending> → `[n]`；弱起首小节 → `|{partial}`；
  *    连线 slur → ( )；延音线 tie → `~`；吐音类 Articulations → ! = >；力度 → p f mf ff…；
- *    倚音 → `{56}3`；歌词、指法等暂不支持（计数告警）。
+ *    倚音 → `{56}3`；歌词 → `歌词N:` 歌词轨道（按输出音符逐格对齐，连字/延唱写 `歌词线N:`）；
+ *    指法等暂不支持（计数告警）。
  */
 
 import { parseDsl } from './dsl';
@@ -216,6 +217,13 @@ export interface MusicXmlSummary {
   parts: MusicXmlPartInfo[];
 }
 
+/** 单个音符携带的歌词（段号 0..5）；与 JPS「歌词N:」「歌词线N:」同口径 */
+interface XNoteLyrics {
+  words?: Record<number, string>;
+  links?: Record<number, 'hyphen' | 'extend'>;
+  extends?: Record<number, boolean>;
+}
+
 interface XNote {
   rest: boolean;
   grace: boolean;
@@ -266,6 +274,8 @@ interface XNote {
   wsTech?: string;
   /** 从 [指法:n] 还原的指法数字 */
   wsFingering?: string;
+  /** <lyric number="N"> 歌词，按 0 基段号存 */
+  lyric?: XNoteLyrics;
 }
 
 type MeasureItem =
@@ -308,7 +318,6 @@ interface PartModel {
   voiceCount: number;
   skippedByVoice: number;
   skippedChord: number;
-  skippedLyric: number;
   expandedRestMeasures: number;
   /** 遇到但 jps 不支持的记号 → 出现次数（转成「未支持：…×N」告警） */
   skippedMarks: Record<string, number>;
@@ -443,6 +452,28 @@ function parseNote(node: XNode, skipped: Record<string, number>): XNote {
       else if (a.tag === 'breath-mark') note.breath = true;
     }
   }
+  // <lyric number="N"> 挂在 <note> 上；先原样收进 XNote，转换期按实际输出的音符对齐成「歌词N:」行。
+  for (const l of kids(node, 'lyric')) {
+    const verse = Math.round(numOf(l.attrs.number) ?? 1) - 1;
+    const text = textOf(kid(l, 'text'));
+    const syllabic = textOf(kid(l, 'syllabic'));
+    const ext = kid(l, 'extend');
+    if (verse < 0 || verse >= 6) {
+      bump('超出 6 段上限的歌词');
+      continue;
+    }
+    if (!text && !ext && syllabic !== 'begin' && syllabic !== 'middle') continue;
+    note.lyric ??= {};
+    if (text) { note.lyric.words ??= {}; note.lyric.words[verse] = text; }
+    if (syllabic === 'begin' || syllabic === 'middle') {
+      note.lyric.links ??= {};
+      note.lyric.links[verse] = 'hyphen';
+    }
+    if (ext) {
+      note.lyric.extends ??= {};
+      note.lyric.extends[verse] = ext.attrs.type !== 'stop';
+    }
+  }
   return note;
 }
 
@@ -457,7 +488,6 @@ function parseScoreXml(xml: string): { title: string; parts: PartModel[]; errors
     const measures: MeasureBox[] = [];
     let skippedByVoice = 0;
     let skippedChord = 0;
-    let skippedLyric = 0;
     let expandedRestMeasures = 0;
     let mainVoice: string | null = null;
     const voiceSet = new Set<string>();
@@ -584,7 +614,6 @@ function parseScoreXml(xml: string): { title: string; parts: PartModel[]; errors
           else if (child.attrs['new-system'] === 'yes') printBreak = 'line';
         } else if (child.tag === 'note') {
           const note = parseNote(child, skippedMarks);
-          if (kid(child, 'lyric')) skippedLyric += 1;
           if (mainVoice === null && !note.grace) mainVoice = note.voice;
           // 全部声部层都保留：转换期按策略取「第一层」或「天空线（最高音）」
           if (!note.grace) {
@@ -746,7 +775,6 @@ function parseScoreXml(xml: string): { title: string; parts: PartModel[]; errors
       voiceCount: voiceSet.size,
       skippedByVoice,
       skippedChord,
-      skippedLyric,
       expandedRestMeasures,
       skippedMarks,
       metaWarnings,
@@ -1055,6 +1083,8 @@ function convertPartModel(model: PartModel, warnings: string[], melody: MelodySt
     graces.length ? `{${graces.map((g) => noteTokens(g)?.token ?? '').join('')}}` : '';
 
   let noteCount = 0;
+  /** 实际输出的有音高音符所带歌词，按与 DSL NoteEvent 完全相同的顺序排列 */
+  const lyricSlots: (XNoteLyrics | undefined)[] = [];
 
   /** 附着 token 的拼装：pre 在 token 前（各带空格），post 在 token 后 */
   const around = (note: XNote, inner: string): string =>
@@ -1096,6 +1126,7 @@ function convertPartModel(model: PartModel, warnings: string[], melody: MelodySt
           // 附着 token 挂在组外：pre 用首成员、post 用末成员
           const pre = (run[0].pre ?? []).map((t) => `${t} `).join('');
           const post = (run[run.length - 1].post ?? []).map((t) => ` ${t}`).join('');
+          for (const n of run) if (!n.rest) lyricSlots.push(n.lyric);
           cur.push(`${pre}${flushGraces(pendingGraces)}<${note.actual}: ${inner}>${post}`);
           pendingGraces = [];
           i = j;
@@ -1107,6 +1138,7 @@ function convertPartModel(model: PartModel, warnings: string[], melody: MelodySt
           const r = noteTokens(n);
           if (r) {
             noteCount += 1;
+            if (!n.rest) lyricSlots.push(n.lyric);
             cur.push(`${flushGraces(pendingGraces)}${around(n, `${r.prefix}${r.token}${r.suffix}`)}`);
           }
           pendingGraces = [];
@@ -1117,6 +1149,7 @@ function convertPartModel(model: PartModel, warnings: string[], melody: MelodySt
       const r = noteTokens(note);
       if (r) {
         noteCount += 1;
+        if (!note.rest) lyricSlots.push(note.lyric);
         cur.push(`${flushGraces(pendingGraces)}${around(note, `${r.prefix}${r.token}${r.suffix}`)}`);
       }
       pendingGraces = [];
@@ -1350,6 +1383,8 @@ function convertPartModel(model: PartModel, warnings: string[], melody: MelodySt
         arpeggio: !tie && s.pieceStart ? n.arpeggio : undefined,
         pre: s.pieceStart ? n.pre : undefined,
         post: s.pieceEnd ? n.post : undefined,
+        // 长音被切成多段时，歌词只落在首段，避免天空线把同一音节重复写多次
+        lyric: s.pieceStart ? n.lyric : undefined,
       });
     }
     return out;
@@ -1447,6 +1482,7 @@ function convertPartModel(model: PartModel, warnings: string[], melody: MelodySt
               alter: n.alter,
               octave: n.octave,
               tieStart: prev.tieStart || n.tieStart,
+              lyric: n.lyric ?? prev.lyric,
             };
             lastPushed = notes[notes.length - 1];
           }
@@ -1568,6 +1604,30 @@ function convertPartModel(model: PartModel, warnings: string[], melody: MelodySt
   closeOctava();
   pushLine();
   if (!lines.length) lines.push('||');
+  // ── 歌词轨道：按实际输出的有音高音符逐格对齐，写成 JPS「歌词N:」与「歌词线N:」──
+  // 与 lyrics.ts lyricRows / applyLyrics 同口径：空格分词，_ 占位，含空格 /
+  // 引号 / 反斜杠或字面 _、| 的词用 JSON 引号包住；末尾空位裁掉。
+  const escLyricWord = (w: string): string =>
+    !w ? '_' : /\s|["\\]/.test(w) || w === '_' || w === '|' ? JSON.stringify(w) : w;
+  for (let verse = 0; verse < 6; verse += 1) {
+    const words = lyricSlots.map((s) => (s?.words?.[verse] ?? '').trim());
+    while (words.length && !words[words.length - 1]) words.pop();
+    if (words.some(Boolean)) lines.push(`歌词${verse + 1}: ${words.map(escLyricWord).join(' ')}`);
+    const links: string[] = [];
+    let extending = false;
+    lyricSlots.forEach((s, idx) => {
+      const word = s?.words?.[verse] ?? '';
+      const link = s?.links?.[verse];
+      if (word) {
+        if (link === 'hyphen') links.push(`${idx + 1}-`);
+        extending = !!s?.extends?.[verse];
+      } else if (extending) {
+        links.push(`${idx + 1}~`);
+        if (s?.extends?.[verse] === false) extending = false;
+      }
+    });
+    if (links.length) lines.push(`歌词线${verse + 1}: ${links.join(' ')}`);
+  }
   for (const w of model.metaWarnings) warnOnce(w);
   if (melody === 'top') {
     if (model.voiceCount > 1)
@@ -1581,7 +1641,6 @@ function convertPartModel(model: PartModel, warnings: string[], melody: MelodySt
   }
   if (melody === 'first' && model.skippedChord > 0)
     warnings.push(`和弦只保留了一个音（跳过 ${model.skippedChord} 个其余音；打击乐即同拍多面鼓只留一个）`);
-  if (model.skippedLyric > 0) warnings.push('歌词暂不支持转换，已忽略');
   if (model.expandedRestMeasures > 0)
     warnings.push(`多小节休止已展开成 ${model.expandedRestMeasures + 1} 个整小节休止（含首格）`);
   if (noteCount === 0)

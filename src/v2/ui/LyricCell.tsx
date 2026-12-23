@@ -39,7 +39,7 @@ export function LyricCell({ value, connection, label, style, register, onActivat
       skipBlur.current = false;
     });
   };
-  return <input ref={register} className="v2-lyric-cell" aria-label={`${label}${connection === 'extend' ? ' · 延唱' : connection === 'hyphen' ? ' · 连字' : ''}`} title="Ctrl+E 延唱 · Ctrl+H 连字 · Ctrl+Shift+E 取消连线" aria-invalid={invalid || undefined} style={style} value={draft} placeholder={connection === 'extend' ? '延' : '·'} autoComplete="off" spellCheck={false}
+  return <input ref={register} className="v2-lyric-cell" aria-label={`${label}${connection === 'extend' ? ' · 延唱' : connection === 'hyphen' ? ' · 连字' : ''}`} title="Ctrl+E 延唱 · Ctrl+H 连字 · Ctrl+Shift+E 取消连线" aria-invalid={invalid || undefined} style={style} value={draft} placeholder={connection === 'extend' ? '延' : ''} autoComplete="off" spellCheck={false}
     onFocus={(e) => { e.currentTarget.select(); onActivate(); }}
     onChange={(e) => {
       const word = e.currentTarget.value;

@@ -3442,6 +3442,14 @@ details.v2-side-block[open] > summary::before {
 .v2-part-dialog-footer { display: flex; justify-content: flex-end; gap: 8px; border-top: 1px solid var(--border); padding-top: 14px; }
 .v2-parts-hint { color: var(--muted); font-size: 11px; }
 .v2-part-settings select { min-width: 0; width: 220px; padding: 7px 9px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface-2); color: var(--text); font: inherit; }
+/* 歌词行调色盘：预设色块 + 自定义取色器（轨道配置窗口） */
+.v2-color-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; justify-content: flex-end; }
+.v2-color-row .v2-field-label { flex: 1; }
+.v2-color-default { padding: 4px 9px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface-2); color: var(--text); font: inherit; font-size: 12px; cursor: pointer; }
+.v2-color-default.is-on { border-color: var(--accent); color: var(--accent); }
+.v2-color-swatch { width: 22px; height: 22px; padding: 0; border: 2px solid transparent; border-radius: 50%; cursor: pointer; }
+.v2-color-swatch.is-on { border-color: var(--text); box-shadow: 0 0 0 2px var(--surface-2), inset 0 0 0 1px var(--surface); }
+.v2-color-custom { width: 30px; height: 26px; padding: 0; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface-2); cursor: pointer; }
 .v2-lyric-tab .v2-part-tag { color: var(--accent); }
 .v2-lyric-overlay { position: absolute; inset: 0; pointer-events: none; }
 /* 光标自动换行 / 跨连谱系统跳转时的「移动光标」引导：

@@ -270,7 +270,7 @@ export function parseDsl(text: string): ParseResult {
   if (!modern && /^@part\b/mi.test(text)) return { score: null, errors: ['多声部文件需要在谱头写 @format 3'] };
   if (!modern) return parseSingle(text);
   const header: string[] = [];
-  const blocks: { id: string; name: string; gain: number; muted?: boolean; solo?: boolean; hidden?: boolean; patch?: number; patchOctave?: number; lyricNames?: string[]; staffInstrument?: StaffInstrument; staffClef?: StaffClefSetting; lines: string[] }[] = [];
+  const blocks: { id: string; name: string; gain: number; muted?: boolean; solo?: boolean; hidden?: boolean; patch?: number; patchOctave?: number; lyricNames?: string[]; lyricColors?: (string | null)[]; staffInstrument?: StaffInstrument; staffClef?: StaffClefSetting; lines: string[] }[] = [];
   const errors = new DiagCollector();
   const headerLines = text.split(/\r?\n/);
   for (let srcIdx = 0; srcIdx < headerLines.length; srcIdx++) {
@@ -300,6 +300,14 @@ export function parseDsl(text: string): ParseResult {
         if (!block || !Array.isArray(names) || names.length > 6 || names.some((n) => typeof n !== 'string' || !n.trim())) throw new Error();
         block.lyricNames = names;
       } catch { errors.push('歌词行名称应为 @lyricNames ["第一段", "第二段"]，放在关联声部声明之后，最多六条'); }
+    } else if (/^@lyriccolors\b/i.test(line)) {
+      const block = blocks[blocks.length - 1];
+      const isColor = (c: unknown): c is string => typeof c === 'string' && /^#[0-9a-fA-F]{3,8}$/.test(c);
+      try {
+        const colors: unknown = JSON.parse(line.replace(/^@lyriccolors\s*/i, ''));
+        if (!block || !Array.isArray(colors) || colors.length > 6 || colors.some((c) => c !== null && !isColor(c))) throw new Error();
+        block.lyricColors = colors as (string | null)[];
+      } catch { errors.push('歌词行颜色应为 @lyricColors ["#e6194b", null]，放在关联声部声明之后，最多六条'); }
     } else if (/^@patch\b/i.test(line) && blocks.length) {
       // 声部级音色：必须写在 @part 声明之后（谱头里的全局 @patch blocks 为空，走 header 分支）
       const m = /^@patch\s+(\d+)\s*$/i.exec(line);
@@ -1436,6 +1444,8 @@ export function serializeDsl(score: Score): string {
     return `${header}\n\n${parts.map((part) => {
       const body = serializeSingle(partScore(score, part.id)).split('\n\n').slice(1).join('\n\n');
       const names = part.lyricNames?.length ? `\n@lyricNames ${JSON.stringify(part.lyricNames)}` : '';
+      // 歌词行颜色：只在真的设置了非默认颜色时落盘（null = 跟随主题墨色，不写）
+      const colors = part.lyricColors?.some((c) => c) ? `\n@lyricColors ${JSON.stringify(part.lyricColors)}` : '';
       const staff = part.staffInstrument || part.staffClef ? `\n@staff ${part.staffInstrument ?? 'concert'} ${part.staffClef ?? 'auto'}` : '';
       // 声部音色只在和曲目音色不同时落盘——省一个字符是一点，老文件也不会平白多出行
       const patchLine = part.patch !== undefined && part.patch !== score.meta.patch ? `\n@patch ${part.patch}` : '';
@@ -1443,7 +1453,7 @@ export function serializeDsl(score: Score): string {
       const octLine = part.patchOctave !== undefined && part.patchOctave !== score.meta.patchOctave ? `\n@patchOct ${part.patchOctave}` : '';
       // 隐藏声部：只在真的隐藏时落盘（显示层开关，播放不受影响）
       const hideLine = part.hidden ? '\n@hidden on' : '';
-      return `@part ${part.id} ${JSON.stringify(part.name)}\n@mix ${part.gain} ${part.muted ? 'off' : 'on'} ${part.solo ? 'solo' : 'all'}${patchLine}${octLine}${hideLine}${staff}${names}\n${body}`;
+      return `@part ${part.id} ${JSON.stringify(part.name)}\n@mix ${part.gain} ${part.muted ? 'off' : 'on'} ${part.solo ? 'solo' : 'all'}${patchLine}${octLine}${hideLine}${staff}${names}${colors}\n${body}`;
     }).join('\n\n')}${cues}`;
   }
   return serializeSingle(score) + cues;

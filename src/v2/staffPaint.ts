@@ -309,13 +309,14 @@ function drawStaffLine(
   // 歌词
   if (line.lyrics.length) {
     ctx.font = `400 ${Math.round(sp * 2)}px ${NOTATION_TEXT_FAMILY}`;
-    ctx.fillStyle = theme.ink;
     for (const l of line.lyrics) {
+      ctx.fillStyle = staff.lyricColors?.[l.verse] || theme.ink;
       paintLyricText(ctx, l.text, l.x, (line.lyricY ?? bottom + 3.4 * sp) + l.verse * sp * 3);
     }
   }
   ctx.strokeStyle = theme.ink;
-  paintLyricLines(ctx, line.lyricLines, verse => (line.lyricY ?? bottom + 3.4 * sp) + verse * sp * 3, sp * 2);
+  paintLyricLines(ctx, line.lyricLines, verse => (line.lyricY ?? bottom + 3.4 * sp) + verse * sp * 3, sp * 2,
+    verse => staff.lyricColors?.[verse] || undefined);
 
 }
 

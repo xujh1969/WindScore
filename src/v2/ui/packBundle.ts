@@ -13,6 +13,7 @@
  *   audio/…         伴奏分轨（可多条）
  */
 
+import { validWarp } from '../tempo';
 import { unzip, zipStore, type ZipEntry } from '../pack';
 import { ensureMp3 } from '../mp3';
 import type { AlignPersist } from './alignStore';
@@ -132,6 +133,7 @@ export async function readPack(bytes: Uint8Array, strict = false): Promise<PackB
     if (!Number.isFinite(draft.bpm) || draft.bpm <= 0 || !Number.isFinite(draft.phaseSec) || !Number.isFinite(draft.originBeat)
       || align.anchors.some(anchor => !anchor || !Number.isFinite(anchor.scoreBeat) || !Number.isFinite(anchor.audioBeat))
       || (times !== undefined && (!Array.isArray(times) || times.length < 2 || times.some((time, i) => !Number.isFinite(time) || (i > 0 && time <= times[i - 1]))))
+      || (draft.noteWarp !== undefined && (!times || !validWarp(draft.noteWarp, times.length - 1)))
       || (align.stemOn !== undefined && (!Array.isArray(align.stemOn) || align.stemOn.some(value => typeof value !== 'boolean')))
       || (align.playSource !== 'audio' && align.playSource !== 'synth')) throw new Error('乐谱包的节拍或声部标定无效');
     if (align.override !== null && align.override !== undefined) {

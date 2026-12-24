@@ -14,7 +14,7 @@ export function analyzeBeats(buffer: AudioBuffer, options: Parameters<typeof est
       if (event.data.error) reject(new Error(event.data.error)); else resolve(event.data.result);
     };
     worker.onerror = (event) => { finish(); reject(new Error(event.message || '节拍分析失败')); };
-    worker.postMessage({ samples, sampleRate: buffer.sampleRate, options }, [samples.buffer]);
+    worker.postMessage({ samples, sampleRate: buffer.sampleRate, options }, options?.melody ? [samples.buffer, options.melody.buffer] : [samples.buffer]);
   });
 }
 

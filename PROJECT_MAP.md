@@ -43,6 +43,7 @@
 - `audio.ts`、`beat.ts`、`mp3.ts`：合成/伴奏播放、音频 BPM 与入口估算、WAV 转 MP3。
 - `timbre.ts`：钢琴音色的**唯一来源**——泛音列各自独立衰减、槌击噪声、非谐性、音区滤波与力度层；纯数值渲染器，实时播放（`audio.ts`）与离线导出（`export/mix.ts`）跑的是同一份代码。
 - `metronome.ts`：节拍器——拍号强弱、拍内节奏型、click 采样与击打点排程；纯计算层可在 Node 测试，引擎层自带 AudioContext，导出时由 `export/mix.ts` 纯数值叠加。
+- `alignment.ts` 校验 WindScore v1 对拍 JSON 与音频指纹，提取谱面时间参考。逐拍网格和可选 noteWarp 随 tempoDraft 入库、打包，tempo.ts 双向换算供播放与导出使用。
 - `beatTracker.ts`、`beatClient.ts`、`beat.worker.ts`：多速度候选与动态规划逐拍跟踪，分轨选择和可取消的全曲 Worker 分析。自动候选应用后以 `tempoDraft.beatTimes` 驱动波形、吸附与播放；独立模型 CLI 的后续约定见 `docs/beat-analyzer-cli-contract.md`。
 - `pack.ts`：ZIP store 读写；业务包格式与 `.wspack` 约定在 `ui/packBundle.ts`。
 

@@ -35,6 +35,8 @@ export interface ConstantTempo {
 /** 通用形式：beatTimes 必须严格递增 */
 export interface TempoCurve {
   kind: 'curve';
+  /** 谱面拍 → 拍内校准后的网格位置，整拍网格仍供波形使用。 */
+  noteWarp?: [number, number][];
   beatTimes: number[];
   scoreOriginBeat: number;
 }
@@ -113,14 +115,36 @@ export function secToBeat(map: TempoMap, sec: number): number {
   return lo + (sec - t[lo]) / (t[lo + 1] - t[lo]);
 }
 
+export function validWarp(points: [number, number][], last: number): boolean {
+  return Array.isArray(points) && points.length >= 2 && points[0]?.[0] === 0 && points[0]?.[1] === 0 &&
+    points[points.length - 1]?.[0] === last && points[points.length - 1]?.[1] === last &&
+    points.every((p, i) => Array.isArray(p) && p.length === 2 && p.every(Number.isFinite) &&
+      p[0] >= 0 && p[0] <= last && Math.abs(p[1] - p[0]) < 0.5 &&
+      (!i || (p[0] > points[i - 1][0] && p[1] > points[i - 1][1])));
+}
+
+function warp(map: TempoMap, value: number, axis: 0 | 1): number {
+  const points = map.kind === 'curve' && map.noteWarp;
+  if (!points) return value;
+  let lo = 0, hi = points.length - 1;
+  if (value < points[lo][axis] || value > points[hi][axis]) return value;
+  while (hi - lo > 1) {
+    const mid = (hi + lo) >> 1;
+    if (points[mid][axis] <= value) lo = mid;
+    else hi = mid;
+  }
+  const a = points[lo], b = points[hi], other = 1 - axis;
+  return a[other] + (b[other] - a[other]) * (value - a[axis]) / (b[axis] - a[axis]);
+}
+
 /** 谱面 tick → 音频绝对秒：谱面第 0 拍对应音频第 scoreOriginBeat 拍 */
 export function tickToSec(map: TempoMap, tick: number): number {
-  return beatToSec(map, map.scoreOriginBeat + tick / TICKS_PER_BEAT);
+  return beatToSec(map, map.scoreOriginBeat + warp(map, tick / TICKS_PER_BEAT, 0));
 }
 
 /** 音频绝对秒 → 谱面 tick（指示条反向查表；可为负 = 音频还在谱面起点之前） */
 export function secToTick(map: TempoMap, sec: number): number {
-  return (secToBeat(map, sec) - map.scoreOriginBeat) * TICKS_PER_BEAT;
+  return warp(map, secToBeat(map, sec) - map.scoreOriginBeat, 1) * TICKS_PER_BEAT;
 }
 
 /**
@@ -137,7 +161,7 @@ export function scaleTempo(map: TempoMap, factor: number): TempoMap {
     // sec = phaseSec + beat × 60/bpm，整体除以 factor：bpm × factor、phaseSec / factor
     return { kind: 'constant', bpm: map.bpm * factor, phaseSec: map.phaseSec / factor, scoreOriginBeat: map.scoreOriginBeat };
   }
-  return { kind: 'curve', beatTimes: map.beatTimes.map((t) => t / factor), scoreOriginBeat: map.scoreOriginBeat };
+  return { ...map, beatTimes: map.beatTimes.map((t) => t / factor), scoreOriginBeat: map.scoreOriginBeat };
 }
 
 // ── 锚点 → 变速曲线（M13 的数据通路，手工锚点校正的落点） ──────────

@@ -1215,7 +1215,7 @@ function convertPartModel(model: PartModel, warnings: string[], melody: MelodySt
       warnOnce('速度超出 20-300 范围，已收进边界值');
       return Math.max(20, Math.min(300, Math.round(t)));
     }
-    return Math.round(t);
+    return Math.round(t * 100) / 100;
   };
   const DYNAMIC_ALL = new Set(['p', 'pp', 'mp', 'mf', 'f', 'ff']);
 
@@ -1699,7 +1699,7 @@ export function musicXmlToJps(
   const firstTempo = chosen[0].measures
     .flatMap((m) => m.items)
     .find((it) => it.kind === 'direction' && it.tempo !== undefined) as { kind: 'direction'; tempo: number } | undefined;
-  head.push(`@bpm ${firstTempo ? Math.max(20, Math.min(300, Math.round(firstTempo.tempo))) : 90}`);
+  head.push(`@bpm ${firstTempo ? Math.max(20, Math.min(300, Math.round(firstTempo.tempo * 100) / 100)) : 90}`);
   head.push(`@patch ${resolvePatch(chosen[0].name, chosen[0].midiProgram)}`);
   const body = chosen.length > 1
     ? chosen

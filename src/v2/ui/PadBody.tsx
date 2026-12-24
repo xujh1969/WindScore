@@ -214,7 +214,7 @@ function BpmAfterField({ value, prevBpm, onCommit }: { value?: number; prevBpm: 
   const [draft, setDraft] = useState(value === undefined ? '' : String(value));
   useEffect(() => { setDraft(value === undefined ? '' : String(value)); }, [value]);
   const raw = draft.trim();
-  const n = raw === '' ? NaN : Math.round(Number(raw));
+  const n = raw === '' ? NaN : Math.round(Number(raw) * 100) / 100;
   const valid = Number.isFinite(n);
   const clamped = Math.max(20, Math.min(300, n));
   const outOfRange = valid && clamped !== n;
@@ -230,10 +230,10 @@ function BpmAfterField({ value, prevBpm, onCommit }: { value?: number; prevBpm: 
       <input
         className="v2-bpm-input"
         type="number"
-        inputMode="numeric"
+        inputMode="decimal"
         min={20}
         max={300}
-        step={1}
+        step={0.01}
         placeholder="沿用之前的速度"
         value={draft}
         onChange={(e) => setDraft(e.target.value)}

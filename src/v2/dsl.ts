@@ -1100,7 +1100,7 @@ function parseSingle(text: string, modern = false): ParseResult {
           } else if (raw.startsWith('速')) {
             // 谱中变速：这根小节线之后合成音按新 BPM 走（伴奏不受影响）
             const bpm = Number(raw.slice(1));
-            if (!Number.isInteger(bpm) || bpm < 20 || bpm > 300) errors.push(`速度不合法（应为 20-300 的整数）：${raw}`);
+            if (!Number.isFinite(bpm) || bpm < 20 || bpm > 300) errors.push(`速度不合法（应为 20-300）：${raw}`);
             else bar.bpmAfter = bpm;
           } else if (raw.startsWith('音')) {
             // 谱中换音色：这根小节线之后本声部用新音色（0-255，扩展号给音色包）

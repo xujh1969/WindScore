@@ -109,7 +109,8 @@ import {
 import { previewNote, disposePreview } from '../notePreview';
 import type { Accidental, BarlineEvent, BeatGroup, Degree, Event, JumpMark, Score } from '../types';
 import { beatToSec, secToBeat, constantTempo, curveFromAnchors, scaleTempo as scaleTempoMap, secToTick, tempoCurveFromScore, tempoFromAlign, tickToSec, type Anchor, type TempoMap } from '../tempo';
-import { detectVocalEntry, scoreNoteOnsets, type TempoEstimate } from '../beat';
+import { readAlignment, scoreGuide } from '../alignment';
+import { detectVocalEntry, mixdown, scoreNoteOnsets, type TempoEstimate } from '../beat';
 import { analyzeBeats, rhythmSource } from '../beatClient';
 import { AudioPreview } from '../audio';
 import AudioWaveform from './AudioWaveform';
@@ -179,7 +180,7 @@ const onAndroidScoreEnded = () => {};
  * 不重置的话，上一首的 BPM / 相位 / 原点会残留到新谱上：
  * 新音频估测不自信时（设计上不写入）界面显示的就是上一首的旧值
  */
-const DEFAULT_TEMPO_DRAFT: { bpm: number; phaseSec: number; originBeat: number; beatTimes?: number[] } = { bpm: 108, phaseSec: 0.31, originBeat: 36 };
+const DEFAULT_TEMPO_DRAFT: { bpm: number; phaseSec: number; originBeat: number; beatTimes?: number[]; noteWarp?: [number, number][] } = { bpm: 108, phaseSec: 0.31, originBeat: 36 };
 
 /** 秒 → m:ss.s（界面上说人话用，不暴露「相位」这类术语） */
 function fmtClock(sec: number): string {
@@ -834,14 +835,13 @@ export function EditorApp({ entry = 'app', androidItem, androidDark, androidPrev
   const [appliedTempoEst, setAppliedTempoEst] = useState<TempoEstimate | null>(null);
   const analysisRef = useRef<AbortController | null>(null);
   const autoApplyRef = useRef<(est: TempoEstimate) => void>(() => {});
-  const autoScoreRef = useRef<Score | null>(null);
+  const pickRef = useRef(0);
   const [analyzing, setAnalyzing] = useState(false);
   useEffect(() => {
-    if (autoScoreRef.current?.meta !== snap.score.meta) {
-      analysisRef.current?.abort();
-      setTempoEst(null);
-    }
-    autoScoreRef.current = null;
+    pickRef.current++;
+    analysisRef.current?.abort();
+    setAnalyzing(false);
+    setTempoEst(null);
   }, [snap.score]);
   useEffect(() => () => analysisRef.current?.abort(), []);
   /**
@@ -908,9 +908,8 @@ export function EditorApp({ entry = 'app', androidItem, androidDark, androidPrev
    * 不该逼用户重新导入一遍音频。grid 参数给导入时用（此刻 stems 状态还没更新）。
    */
   const runAutoAlign = useCallback(
-    async (prefix = '', grid?: AudioBuffer, fixedBpm = 0): Promise<TempoEstimate | null> => {
-      const source = rhythmSource(stems);
-      const src = grid ?? source?.buffer;
+    async (prefix = '', tracks = stems, fixedBpm = 0): Promise<TempoEstimate | null> => {
+      const src = rhythmSource(tracks)?.buffer;
       if (!src) { setAudioMsg(`${prefix}先载入伴奏音频。`); return null; }
       analysisRef.current?.abort();
       const controller = new AbortController();
@@ -918,19 +917,24 @@ export function EditorApp({ entry = 'app', androidItem, androidDark, androidPrev
       setAnalyzing(true);
       setTempoEst(null);
       setAudioMsg(`${prefix}正在分析全曲节拍…`);
-      // 分析是几秒级的长活儿，且结果直接改速度：成没成要弹出来
       toastProgress('正在分析节拍…', fixedBpm ? `按 ${fixedBpm.toFixed(1)} BPM 重算` : '全曲节拍估计');
       const t0 = performance.now();
       try {
+        const played = expandScore(snap.score, { tolerateEnsemble: true }).score ?? snap.score;
+        const guide = scoreGuide(played, src.duration);
+        const vocal = tracks.find(s => isVocalName(s.name));
+        const lead = vocal ?? tracks.find(s => /主旋律|独奏|lead|solo/i.test(s.name));
         const est = await analyzeBeats(src, {
-          noteOnsets: scoreNoteOnsets(snap.score),
-          scoreBeats: totalScoreBeats(snap.score),
+          noteOnsets: scoreNoteOnsets(played),
+          scoreBeats: totalScoreBeats(played),
+          scoreBpm: guide.bpm,
+          guide,
+          ...(lead && lead.buffer !== src ? { melody: mixdown(lead.buffer) } : {}),
           ...(fixedBpm ? { fixedBpm } : {}),
         }, controller.signal);
         if (controller.signal.aborted) return null;
         setTempoEst(est);
         if (est) autoApplyRef.current(est);
-        const vocal = stems.find((s) => /vocal|人声|voice/i.test(s.name));
         setVocalSec(vocal ? detectVocalEntry(vocal.buffer) : null);
         setAudioMsg(est ? '' : `${prefix}没有足够的节奏证据，请使用打拍定速。`);
         if (controller.signal.aborted) {
@@ -958,7 +962,6 @@ export function EditorApp({ entry = 'app', androidItem, androidDark, androidPrev
         if (analysisRef.current === controller) setAnalyzing(false);
       }
     },
-    // setScore 声明在后面（TDZ），只在这里的函数体里用，不能进依赖数组
     [stems, snap.score],
   );
 
@@ -967,43 +970,73 @@ export function EditorApp({ entry = 'app', androidItem, androidDark, androidPrev
     async (files: FileList | null) => {
       // **先同步拷贝**：onChange 里紧跟的 `e.target.value = ''` 会立刻清空
       // FileList——等解码 await 完再读 files 就是空的（实测导致持久化整个失效）
-      const picked = files ? [...files] : [];
-      if (picked.length === 0) return;
+      const all = files ? [...files] : [];
+      if (!all.length) return;
+      const json = all.filter(f => /[.]json$/i.test(f.name));
+      const picked = all.filter(f => !json.includes(f));
+      const request = ++pickRef.current;
       try {
+        if (json.length > 1) throw new Error('一次只能选择一份对拍 JSON');
+        if (!picked.length && !stems.length) throw new Error('请同时选择 MP3 和对拍 JSON');
+        if (json.length && (anchors.length || tempoOverride || tempoDraft.noteWarp) &&
+          !window.confirm('应用对拍 JSON 会替换当前标定和手动对齐点，是否继续？')) return;
+        analysisRef.current?.abort();
+        setAnalyzing(false);
         // wav 先压成 mp3 再入库：本地存的、打包带走的都是 mp3（体积约 1/10），
         // 后面的键（文件名:字节数）与引用全部跟着 mp3 走，播放/打包/导入三方一致
         setAudioMsg('正在压缩 wav → mp3…（大文件要等一会儿）');
-        const mp3s = await Promise.all(picked.map((f) => ensureMp3(f)));
+        const mp3s = picked.length ? await Promise.all(picked.map(f => ensureMp3(f)))
+          : (await Promise.all(stemKeysRef.current.map(key => getAudio(key)))).filter((f): f is File => !!f);
+        if (!picked.length && mp3s.length !== stems.length) throw new Error('请重新选择音频和对拍 JSON');
         // 解码宿主不需要真的出声：OfflineAudioContext 最省事
         const host = new OfflineAudioContext(2, 1, 44100);
-        const decoded = await Promise.all(
+        const decoded = !picked.length ? stems : await Promise.all(
           mp3s.map(async (f) => ({
             name: f.name,
             buffer: await host.decodeAudioData(await f.arrayBuffer()),
             on: true,
           })),
         );
+        const imported = json.length ? await readAlignment(await json[0].text(),
+          expandScore(snap.score, { tolerateEnsemble: true }).score ?? snap.score, mp3s, decoded[0].buffer.duration) : null;
+        if (request !== pickRef.current) return;
+        stopPlay();
         setStems(decoded);
         // 伴奏文件本体进存储（按 文件名:字节数 去重），刷新 / 重开自动恢复
         stemKeysRef.current = mp3s.map(audioKey);
-        mp3s.forEach((f) => void putAudio(audioKey(f), f));
+        if (picked.length) mp3s.forEach((f) => void putAudio(audioKey(f), f));
         setPlaySource('audio'); // 载入伴奏就是为了跟伴奏，默认就切过去
         const durs = [...new Set(decoded.map((d) => d.buffer.duration.toFixed(2)))].join(' / ');
-        // 优先鼓轨，其次伴奏/其他、贝斯；不让等长分轨的上传顺序决定分析输入。
-        const grid = rhythmSource(decoded)!;
+        if (imported) {
+          setTempoEst(null);
+          setAppliedTempoEst(null);
+          setTempoOverride(null);
+          setAnchors([]);
+          setWaveBeat(null);
+          setVocalSec(null);
+          setTempoDraft(imported.draft);
+          const msg = `JSON · ${imported.draft.beatTimes.length - 1} 拍 · ${imported.matched} 个音符定位，其余按拍点插值，请试听复核`;
+          setAudioMsg(msg);
+          toastOk('已载入对拍数据', msg);
+          return;
+        }
         // 先让波形画出来再开跑分析：自动对齐是重活（几十 MB 音频找节拍），
         // 不让出主线程的话，setStems 触发的渲染要等它跑完才轮得到——
         // exe 上就表现为「载入了却半天不见波形」
         await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(null))));
+        if (request !== pickRef.current) return;
         await runAutoAlign(
           `已载入 ${decoded.length} 条 stem（${durs}s）：${decoded.map((d) => d.name).join('、')}。`,
-          grid.buffer,
+          decoded,
         );
       } catch (err) {
-        setAudioMsg(`音频解码失败：${err instanceof Error ? err.message : String(err)}`);
+        if (request !== pickRef.current) return;
+        const message = err instanceof Error ? err.message : String(err);
+        setAudioMsg(message);
+        toastFail('载入失败', message);
       }
     },
-    [runAutoAlign],
+    [runAutoAlign, anchors, tempoOverride, tempoDraft, stems, snap.score, stopPlay, toastOk, toastFail],
   );
 
   // ─────────── 对齐参数持久化：按谱面自动恢复 / 保存 ───────────
@@ -1118,6 +1151,7 @@ export function EditorApp({ entry = 'app', androidItem, androidDark, androidPrev
    * 这里的清除只断开本谱的引用（下次再载入同名文件秒回，不用重新解码落盘）。
    */
   const clearAudioAlign = useCallback(() => {
+    pickRef.current++;
     analysisRef.current?.abort();
     stopPlay();
     setStems([]);
@@ -1164,7 +1198,7 @@ export function EditorApp({ entry = 'app', androidItem, androidDark, androidPrev
   }, []);
 
   /** 人声分轨的常见命名：vocal / vocals / voice / 人声 / 唱 */
-  const isVocalName = (name: string): boolean => /vocal|voice|人声|演唱|唱/i.test(name);
+  function isVocalName(name: string): boolean { return !/去人声|伴奏|instrumental/i.test(name) && /vocal|voice|人声|演唱|唱/i.test(name); }
 
   // 主题不再跟随系统：初始值取系统偏好，之后完全由工具栏的浅色/深色开关决定
   /**
@@ -1708,11 +1742,6 @@ export function EditorApp({ entry = 'app', androidItem, androidDark, androidPrev
       ...(est.isConstant ? {} : { beatTimes: est.beatTimes }) });
     setAppliedTempoEst(est);
     setWaveBeat(null);
-    if (documentScore.meta.bpm !== est.bpm) {
-      const next = setMeta(documentScore, { bpm: est.bpm });
-      autoScoreRef.current = next;
-      setScore(next);
-    }
   };
   autoApplyRef.current = applyAutoEstimate;
 
@@ -1734,7 +1763,7 @@ export function EditorApp({ entry = 'app', androidItem, androidDark, androidPrev
     }
     if (tempoOverride) return tempoOverride;
     try {
-      return tempoDraft.beatTimes ? { kind: 'curve', beatTimes: tempoDraft.beatTimes, scoreOriginBeat: tempoDraft.originBeat } : constantTempo(tempoDraft.bpm, tempoDraft.phaseSec, tempoDraft.originBeat);
+      return tempoDraft.beatTimes ? { kind: 'curve', beatTimes: tempoDraft.beatTimes, noteWarp: tempoDraft.noteWarp, scoreOriginBeat: tempoDraft.originBeat } : constantTempo(tempoDraft.bpm, tempoDraft.phaseSec, tempoDraft.originBeat);
     } catch {
       return null;
     }
@@ -1773,6 +1802,7 @@ export function EditorApp({ entry = 'app', androidItem, androidDark, androidPrev
       const pivot = pivotBeat;
       setTempoDraft((d) => ({
         ...d,
+        noteWarp: undefined,
         ...(d.beatTimes ? { beatTimes: Array.from({ length: Math.floor((d.beatTimes.length - 1) * k) + 1 }, (_, i) => beatToSec(audioGrid, i / k)) } : {}),
         bpm: Math.round(d.bpm * k * 100) / 100,
         originBeat: Math.round((k * d.originBeat + (k - 1) * pivot) * 100) / 100,
@@ -2275,6 +2305,7 @@ export function EditorApp({ entry = 'app', androidItem, androidDark, androidPrev
     setTempoDraft((d) => ({
       ...d,
       beatTimes: undefined,
+      noteWarp: undefined,
       bpm: Math.round(tapBpm * 100) / 100,
       phaseSec: Math.round(newPhase * 1000) / 1000,
       originBeat: toNewBeat(d.originBeat),
@@ -5110,7 +5141,7 @@ export function EditorApp({ entry = 'app', androidItem, androidDark, androidPrev
                 <div className="v2-align-candidate" role="status" aria-live="polite">
                   <div className="v2-align-candidate-text">
                     <strong>正在识别全曲节拍…</strong>
-                    <span>完成后自动更新音频网格与谱面速度。</span>
+                    <span>仅更新音频网格，保留谱面速度。</span>
                   </div>
                 </div>
               ) : null}
@@ -5686,7 +5717,7 @@ export function EditorApp({ entry = 'app', androidItem, androidDark, androidPrev
             <div className="v2-field">
               <div className="v2-grace-bar">
                 <button className="v2-btn" onClick={() => audioFileRef.current?.click()}>
-                  {stems.length ? '更换音频' : '载入音频'}
+                  {stems.length ? '更换音频 / 导入 JSON' : '载入音频（可同时选 JSON）'}
                 </button>
                 {/* 有伴奏或对齐点才给清除：没有东西可清时按钮只会制造困惑 */}
                 {stems.length > 0 || anchors.length > 0 ? (
@@ -5719,7 +5750,7 @@ export function EditorApp({ entry = 'app', androidItem, androidDark, androidPrev
               <input
                 ref={audioFileRef}
                 type="file"
-                accept=".wav,.mp3,.ogg,.flac,audio/*"
+                accept=".wav,.mp3,.ogg,.flac,.json,audio/*"
                 multiple
                 hidden
                 onChange={(e) => {
@@ -5892,6 +5923,7 @@ export function EditorApp({ entry = 'app', androidItem, androidDark, androidPrev
             </div>
             <div className="v2-field">
               <span className="v2-field-label">估测 BPM（导入伴奏时算的）</span>
+              {tempoDraft.noteWarp && <p className="v2-hint">已载入对拍 JSON。重新分析将替换定位曲线。</p>}
               {tempoEst ? (
                 <div className="v2-grace-bar">
                   {/* 一句话 + 可信度分级；相位 / 残差 / 置信数值收进悬停 */}
@@ -5917,7 +5949,10 @@ export function EditorApp({ entry = 'app', androidItem, androidDark, androidPrev
                   </button>
                 </div>
               ) : (
-                <p className="v2-hint">{analyzing ? '正在分析全曲节拍…' : '导入伴奏后自动识别并更新速度；也可以打拍定速。'}</p>
+                <div className="v2-grace-bar">
+                  <p className="v2-hint">{analyzing ? '正在分析全曲节拍…' : '导入音频后自动对拍，保留谱面速度；也可以打拍定速。'}</p>
+                  {stems.length > 0 && <button className="v2-btn" disabled={analyzing} onClick={() => void runAutoAlign()}>重新自动对齐</button>}
+                </div>
               )}
               {spanAudit ? (
                 <p className="v2-hint" title={`谱面 ${Math.round(scoreBeats)} 拍 ≈ ${spanAudit.span.toFixed(1)}s；音频从谱面起点算还剩 ${spanAudit.remaining.toFixed(1)}s`}>

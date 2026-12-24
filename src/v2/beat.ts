@@ -1,8 +1,9 @@
 /**
  * 浏览器传统节拍识别：多频带起音 + 周期候选 + 动态规划逐拍跟踪。
- * 谱面速度仅作软先验，谱面长度不参与速度选择；UI 通过 Worker 分析全曲。
+ * 谱面速度仅作软先验，长度仅辅助区分相近的倍频候选；UI 通过 Worker 分析全曲。
  * 恒速拍链可拟合为 BPM/相位，否则输出 beatTimes；谱面原点另外匹配。
  */
+import type { scoreGuide } from './alignment';
 import { TICKS_PER_BEAT } from './ticks';
 import type { Score } from './types';
 import { trackBeatEnvelope, type BeatCandidate } from './beatTracker';
@@ -29,7 +30,7 @@ export interface TempoEstimate {
   /** 原点的匹配强度（梳状得分 − 局部均值），越大越可信；≤0 表示没比随机强 */
   originScore: number;
   /**
-   * 谱面时长 / 音频时长。仅供诊断，不能据此判断速度档或自动更改谱面。
+   * 谱面时长 / 音频时长。用于诊断，不自动更改谱面。
    */
   spanRatio: number;
   /** 恒速判定：分段精化的各段 BPM（空 = 音频太短没法定） */
@@ -485,6 +486,8 @@ export function estimateTempo(
     bpmLo?: number;
     bpmHi?: number;
     maxSeconds?: number;
+    guide?: ReturnType<typeof scoreGuide>;
+    melody?: Float32Array;
     noteOnsets?: number[];
     /** 谱面总拍数（含休止）：判「谱面铺满整首」用 */
     scoreBeats?: number;
@@ -511,8 +514,9 @@ export function estimateTempo(
   const peaks = onsetPeaks(env, t0Sec, hopSec);
   if (peaks.length < 16) return null;
 
+  const guide = opts?.guide;
   const tracked = trackBeatEnvelope(env, hopSec, t0Sec, {
-    lo, hi, hint: opts?.scoreBpm, fixed: opts?.fixedBpm,
+    lo, hi, hint: opts?.scoreBpm, fixed: opts?.fixedBpm, spanBpm: opts?.scoreBeats ? opts.scoreBeats * 60 / durSec : 0,
   });
   if (tracked.beatTimes.length < 8) return null;
   let bpm = tracked.bpm;
@@ -538,16 +542,24 @@ export function estimateTempo(
     const match = matchOrigin(env, t0Sec, hopSec, opts.noteOnsets, bpm, phaseSec, originMax);
     if (match && match.score > 0.15) { originBeat = match.originBeat; originScore = match.score; }
   }
-  const quality = residual(peaks, bpm, phaseSec);
+  const guided = guide && !opts?.fixedBpm
+    ? followScore(guide, opts?.melody ? downsample(opts.melody, sampleRate) : { data, sr },
+        env, hopSec, t0Sec, durSec, tracked.candidates, fitError < .04 ? { step, phase: intercept } : null)
+    : null;
+  if (guided) {
+    bpm = (guided.length - 1) * 60 / (guided[guided.length - 1] - guided[0]);
+    originBeat = 0;
+  }
+  const quality = residual(peaks, bpm, guided?.[0] ?? phaseSec);
   return {
     bpm: Math.round(bpm * 100) / 100,
-    phaseSec: Math.round(phaseSec * 1000) / 1000,
+    phaseSec: Math.round((guided?.[0] ?? phaseSec) * 1000) / 1000,
     originBeat, originScore,
     spanRatio: originBeat !== null && opts?.scoreBeats ? opts.scoreBeats * 60 / bpm / Math.max(1, durSec - phaseSec - originBeat * 60 / bpm) : 0,
-    segments: tracked.segments, drift, isConstant,
+    segments: tracked.segments, drift, isConstant: guided ? false : isConstant,
     confidence: tracked.confidence, support: tracked.support,
     residualMs: Math.round(quality.ms * 10) / 10, hitRatio: quality.hit,
-    peakCount: peaks.length, beatTimes, candidates: tracked.candidates, ambiguous: tracked.ambiguous,
+    peakCount: peaks.length, beatTimes: guided ?? beatTimes, candidates: tracked.candidates, ambiguous: tracked.ambiguous,
   };
 }
 
@@ -564,4 +576,138 @@ export function estimateTempoOfBuffer(
   },
 ): TempoEstimate | null {
   return estimateTempo(mixdown(buffer), buffer.sampleRate, opts);
+}
+
+/** Banded dynamic programming over time offsets. Keep a score pulse even during rests. */
+function followScore(
+  guide: ReturnType<typeof scoreGuide>, melody: { data: Float32Array; sr: number },
+  env: Float64Array, hop: number, t0: number, duration: number, candidates: BeatCandidate[],
+  pulse: { step: number; phase: number } | null,
+): number[] | null {
+  const { times, notes } = guide;
+  const last = times.length - 1, span = times[last];
+  if (last < 8 || notes.length < 6 || span > duration * 1.12 || span < duration * .65) return null;
+  const rate = last * 60 / span;
+  const periodic = candidates.some(c => Math.abs(c.bpm / rate - 1) < .06 && c.score > .15);
+  const { data, sr } = melody;
+  const n = 2048, win = hanning(n), tw = twiddles(n);
+  const re = new Float64Array(n), im = new Float64Array(n);
+  const frames: Float32Array[] = [];
+  const frameStep = .04;
+  for (let f = 0; f * frameStep < duration; f++) {
+    const off = Math.round(f * frameStep * sr) - n / 2;
+    for (let i = 0; i < n; i++) re[i] = (data[off + i] ?? 0) * win[i];
+    im.fill(0);
+    fft(re, im, tw);
+    const chroma = new Float32Array(12);
+    for (let i = Math.ceil(75 * n / sr); i * sr / n < Math.min(1800, sr / 2); i++) {
+      const pc = Math.round(69 + 12 * Math.log2(i * sr / n / 440)) % 12;
+      chroma[pc] += Math.hypot(re[i], im[i]);
+    }
+    const peak = Math.max(...chroma, .1);
+    for (let i = 0; i < 12; i++) chroma[i] /= peak;
+    frames.push(chroma);
+  }
+  const buckets = times.map(() => [] as { time: number; pc: number }[]);
+  for (const note of notes) {
+    const b = (note.startTick + .4 * (note.endTick - note.startTick)) / TICKS_PER_BEAT;
+    const i = Math.floor(b);
+    if (i < 0 || i >= last) continue;
+    buckets[Math.round(b)].push({ time: times[i] + (times[i+1] - times[i]) * (b-i), pc: note.midi % 12 });
+  }
+  const pitch = (t: number, pc: number) => frames[Math.round(t / frameStep)]?.[pc] ?? 0;
+  // Search a global transposition and lead-in before tracking local drift.
+  const samples = buckets.flat().filter((_, i) => i % Math.ceil(notes.length / 160) === 0);
+  if (!samples.length) return null;
+  let best = -Infinity, offset = 0, shift = 0, scale = 1;
+  for (const k of [1, duration / span]) {
+    if (Math.abs(k - 1) > .12) continue;
+    for (let j = -10; j <= Math.min(750, Math.max(10, (duration - span * k) / frameStep + 5)); j++) {
+      for (let p = 0; p < 12; p++) {
+        let sum = 0;
+        for (const s of samples) sum += pitch(s.time * k + j * frameStep, (s.pc + p) % 12);
+        const score = sum / samples.length - .06 * Math.abs(k-1) - (p ? .025 : 0) - .002 * Math.abs(j * frameStep);
+        if (score > best) { best = score; offset = j * frameStep; shift = p; scale = k; }
+      }
+    }
+  }
+  const closeScore = periodic && Math.abs(duration / span - 1) < .01;
+  // Rounded section tempos can drift by a beat even when the recording is steady.
+  // Match the sounding notes, allowing trailing rests to extend past the recording.
+  const meanStep = span / last;
+  const steady = times.filter((t, i) => i && Math.abs((t - times[i-1]) / meanStep - 1) < .015).length;
+  if (last >= 32 && steady >= last * .9 && notes.length >= 24) {
+    const positions = notes.map(n => ({
+      beat: (n.startTick + .4 * (n.endTick - n.startTick)) / TICKS_PER_BEAT,
+      pc: (n.midi + shift) % 12,
+    }));
+    const lastNote = positions.reduce((max, n) => Math.max(max, n.beat), 0);
+    let match = -Infinity, start = 0, period = 0;
+    const scan = (dt: number, first: number, stride: number) => {
+      const limit = Math.min(30, duration - lastNote * dt);
+      for (let lead = first; lead <= limit; lead += stride) {
+        let sum = 0;
+        for (const n of positions) sum += pitch(lead + n.beat * dt, n.pc);
+        const value = sum / positions.length;
+        if (value > match) { match = value; start = lead; period = dt; }
+      }
+    };
+    const locked = pulse && Math.abs(pulse.step / meanStep - 1) < .025;
+    if (locked) {
+      const stride = pulse.step / 2;
+      scan(pulse.step, pulse.phase % stride - stride, stride);
+    } else if (Math.abs(duration / span - 1) < .025) {
+      // Isolated melody with no reliable percussion: test small cumulative timing errors.
+      const window = Math.min(4, span * .012);
+      for (let drift = -window; drift < window; drift += .08)
+        scan((span + drift) / last, -.4, frameStep);
+    }
+    let prior = 0;
+    for (const group of buckets) for (const s of group)
+      prior += pitch(s.time * scale + offset, (s.pc + shift) % 12);
+    if (match > (locked ? .5 : .7) && match > prior / positions.length + .025) {
+      return times.map((_, i) => start + i * period);
+    }
+  }
+  if (closeScore && guide.times.length > 32 && guide.times.some((t, i) => Math.abs(t - i * span / last) > .1)) {
+    // A matching variable-tempo map supplies phrase timing through instrumental gaps.
+    scale = 1;
+    let strength = -Infinity;
+    for (let d = -.22; d <= .221; d += .01) {
+      let sum = 0;
+      for (const t of times) sum += env[Math.round((t + d - t0) / hop)] ?? 0;
+      if (sum > strength) { strength = sum; offset = d; }
+    }
+  } else if (best < .43) {
+    if (!periodic || Math.abs(duration / span - 1) > .025) return null;
+    offset = shift = 0;
+    scale = 1;
+  }
+  const radius = 60, width = 2 * radius + 1, step = .02;
+  const back = times.map(() => new Uint8Array(width));
+  let prev = new Float64Array(width);
+  for (let i = 0; i <= last; i++) {
+    const next = new Float64Array(width);
+    const range = i ? Math.min(6, Math.floor((times[i] - times[i-1]) * scale * .35 / step)) : 0;
+    for (let j = 0; j < width; j++) {
+      const delta = (j - radius) * step;
+      const t = times[i] * scale + offset + delta;
+      let reward = .25 * (env[Math.round((t - t0) / hop)] ?? 0);
+      if (best >= .43) for (const s of buckets[i]) reward += pitch(s.time * scale + offset + delta, (s.pc + shift) % 12);
+      let value = -Infinity;
+      for (let h = Math.max(0, j-range); h <= Math.min(width-1, j+range); h++) {
+        const v = prev[h] - .08 * (j-h) ** 2;
+        if (v > value) { value = v; back[i][j] = h; }
+      }
+      next[j] = value + reward - (closeScore ? 10 : .15) * delta ** 2 - (i === 0 ? delta ** 2 : 0);
+    }
+    prev = next;
+  }
+  let j = prev.indexOf(Math.max(...prev));
+  const result = times.slice();
+  for (let i = last; i >= 0; i--) {
+    result[i] = times[i] * scale + offset + (j - radius) * step;
+    j = back[i][j];
+  }
+  return result;
 }

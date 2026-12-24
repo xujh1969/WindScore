@@ -1,7 +1,7 @@
 /** 传统逐拍跟踪：局部周期 + 动态规划；不依赖谱面长度。 */
 export interface BeatCandidate { bpm: number; score: number; }
 
-export function trackBeatEnvelope(env: Float64Array, hop: number, t0: number, opts: { lo: number; hi: number; hint?: number; fixed?: number }) {
+export function trackBeatEnvelope(env: Float64Array, hop: number, t0: number, opts: { lo: number; hi: number; hint?: number; fixed?: number; spanBpm?: number }) {
   const n = env.length;
   const prefix = new Float64Array(n + 1);
   for (let i = 0; i < n; i++) prefix[i + 1] = prefix[i] + env[i];
@@ -31,6 +31,13 @@ export function trackBeatEnvelope(env: Float64Array, hop: number, t0: number, op
   maxima.sort((a, b) => rank(b) - rank(a));
   const distinct = maxima.filter((v, i, all) => !all.slice(0, i).some((a) => Math.abs(Math.log(a.bpm / v.bpm)) < 0.04));
   const candidates = distinct.slice(0, 5);
+  // Nearly equally strong pulses at every subdivision favour the shorter period,
+  // unless score tempo or a full-length slower score supports the longer one.
+  const slow = candidates[0];
+  if (slow && !hint && !opts.fixed && (!opts.spanBpm || Math.abs(opts.spanBpm / slow.bpm - 1) > .03)) {
+    const fast = candidates.findIndex(c => Math.abs(c.bpm / slow.bpm - 2) < .03 && c.score > .9 && slow.score - c.score < .06);
+    if (fast > 0) candidates.unshift(...candidates.splice(fast, 1));
+  }
   let bpm = opts.fixed || candidates[0]?.bpm || 120;
   if (!opts.fixed) {
     let best = correlation(bpm);

@@ -6,7 +6,7 @@
  */
 
 import { layoutScore, type LayoutResult } from "../layout";
-import type { Score } from '../types';
+import { DEFAULT_FONT_SIZE, type Score } from '../types';
 import { prepareExportLayout, type ExportLayoutResult, type ExportNotation, type PageGeometry } from "./render";
 import type { AudioStem } from "../audio";
 import type { TempoMap } from "../tempo";
@@ -215,16 +215,29 @@ export function videoGeometry(
   };
 }
 
-/** 与已确认的 C 样张一致；按画幅排版，不沿用网页的行宽。 */
-export function videoLayoutFor(score: Score, ratio: VideoRatio, shortSide: number, showTitle: boolean, notationOptions: ExportNotation = {}): ExportLayoutResult {
+/**
+ * 与已确认的 C 样张一致；按画幅排版，不沿用网页的行宽。
+ * 字号跟随谱面 @size（或播放页观看偏好覆盖），geo.scale 保持 C 方案的 44px@21px 基准：
+ * 谱面 21px 时与旧版逐像素一致，改字号则成片数字按同比例变大变小。
+ */
+export function videoLayoutFor(
+  score: Score,
+  ratio: VideoRatio,
+  shortSide: number,
+  showTitle: boolean,
+  notationOptions: ExportNotation = {},
+  fontSize?: number,
+): ExportLayoutResult {
   const { geo } = videoGeometry(ratio, shortSide);
+  const effFont = fontSize ?? score.meta.fontSize ?? DEFAULT_FONT_SIZE;
+  const k = effFont / 21;
   const layout = layoutScore(score, {
     contentWidth: (geo.pageW - geo.marginX * 2) / geo.scale,
-    fontSize: 21,
+    fontSize: effFont,
     unit: 20.16 / TICKS_PER_BEAT,
     letterSpacing: -8,
-    padding: notationOptions.notation === 'staff' ? 96 : 0,
-    ...(notationOptions.notation === 'staff' ? { staffKeySpace: 104, staffPitchMode: notationOptions.staffPitchMode ?? 'concert' } : {}),
+    padding: notationOptions.notation === 'staff' ? 96 * k : 0,
+    ...(notationOptions.notation === 'staff' ? { staffKeySpace: 104 * k, staffPitchMode: notationOptions.staffPitchMode ?? 'concert' } : {}),
     showTitle,
   });
   return prepareExportLayout(score, layout, notationOptions);

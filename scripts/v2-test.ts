@@ -26,6 +26,7 @@ import {
   notationLyricFontSize,
 } from '../src/v2/notationFont';
 import { BeatClock } from '../src/v2/clock';
+import { videoGeometry, videoLayoutFor } from '../src/v2/export/video';
 import { DEFAULT_META, isFatalIssue, parseDsl, parseUnisonTargets, renderNoteToken, serializeDsl } from '../src/v2/dsl';
 import { expandUnisons } from '../src/v2/unison';
 import type { BarlineEvent, RestEvent } from '../src/v2/types';
@@ -2237,6 +2238,27 @@ console.log('\n[GB 中实用度记号 · 琶音 / 震音 / 虚小节线 / 散板
   );
   // 21px（基准常量）与基准度量一致：显式 @size 21 的谱面版式不变
   check('21px 基准 = 基准度量', JSON.stringify(L21.glyph) === JSON.stringify(GLYPH));
+
+  // 视频导出跟随谱面字号（原先写死 21 导致改字号不影响视频）：geo.scale 仍是 C 方案基准
+  {
+    const vg = videoGeometry('r9x16', 1080);
+    const v16 = videoLayoutFor(parseDsl('@size 16\n@beat 4/4\n\n5 5 5 5 ||\n').score!, 'r9x16', 1080, true);
+    const v21 = videoLayoutFor(parseDsl('@size 21\n@beat 4/4\n\n5 5 5 5 ||\n').score!, 'r9x16', 1080, true);
+    const v36 = videoLayoutFor(parseDsl('@size 36\n@beat 4/4\n\n5 5 5 5 ||\n').score!, 'r9x16', 1080, true);
+    check('视频排版随 @size 变化', v16.glyph.fontSize === 16 && v21.glyph.fontSize === 21 && v36.glyph.fontSize === 36);
+    check('视频几何缩放仍为 C 基准', Math.abs(vg.geo.scale - 44 / 21) < 1e-9, String(vg.geo.scale));
+    check('视频 21px 成片仍为 44px', Math.abs(v21.glyph.fontSize * vg.geo.scale - 44) < 1e-6);
+    check('视频成片字号与谱面字号同比', Math.abs(v36.glyph.fontSize / v21.glyph.fontSize - 36 / 21) < 1e-9);
+    const vPref = videoLayoutFor(parseDsl('@size 16\n@beat 4/4\n\n5 5 5 5 ||\n').score!, 'r9x16', 1080, true, {}, 32);
+    check('视频可用播放页字号覆盖', vPref.glyph.fontSize === 32);
+    const vStaff21 = videoLayoutFor(parseDsl('@size 21\n@beat 4/4\n\n5 5 5 5 ||\n').score!, 'r9x16', 1080, true, { notation: 'staff' });
+    const vStaff42 = videoLayoutFor(parseDsl('@size 42\n@beat 4/4\n\n5 5 5 5 ||\n').score!, 'r9x16', 1080, true, { notation: 'staff' });
+    check(
+      '五线谱视频留白随字号缩放',
+      !!vStaff21.staff && !!vStaff42.staff &&
+        Math.abs((vStaff42.staff.lines[0].symbols[0]?.x ?? 0) / (vStaff21.staff.lines[0].symbols[0]?.x ?? 1) - 2) < 1e-6,
+    );
+  }
 
   // 字间距：@space 是「目标净空隙」档位，5 档比 0 档每格宽
   // (gap5 - gap0) × 拍宽缩放（这里不传 unit，用默认 62.4px/拍）

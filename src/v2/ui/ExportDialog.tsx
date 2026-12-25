@@ -148,7 +148,10 @@ export function ExportDialog({ songName, score: fullScore, visibleLayout, visibl
   // 没伴奏就别让用户选「伴奏」——导出来会是哑的
   const canRecord = video.stems.length > 0 && video.tempo !== null;
   const useAudio: 'stems' | 'synth' = canRecord && audio !== 'synth' ? 'stems' : 'synth';
-  const videoLayout = useMemo(() => videoLayoutFor(score, ratio, shortSide, showTitle, notationOptions), [score, ratio, shortSide, showTitle, notationOptions]);
+  const videoLayout = useMemo(
+    () => videoLayoutFor(score, ratio, shortSide, showTitle, notationOptions, visibleOptions?.fontSize),
+    [score, ratio, shortSide, showTitle, notationOptions, visibleOptions?.fontSize],
+  );
 
   /** 页数 / 画面尺寸 / 时长都是纯计算，选项一动就能报出来（不用等真导出） */
   const preview = useMemo(() => {

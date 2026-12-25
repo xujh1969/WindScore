@@ -127,6 +127,11 @@ export function lineTickRanges(
  * 旧版「行内匀速爬半行 + 换行瞬间跳剩下半行」在多声部上会突然大跳
  * （一个系统四行谱 ~370px，瞬移 ~185px，眼睛追不上，用户实测）。
  * 现在换行前后滚动量连续，滑多远由 smoothstep 缓入缓出，视觉上平稳。
+ *
+ * 开场（tick 落在第一行区间内）：从滚动量 0——「包含标题」时标题完整可见的位置——
+ * 在第一行的时间跨度内 smoothstep 滚到稳态位置。旧版第 0 帧就是稳态偏移，字号大时
+ * 标题区把第一行推得很低，一开播标题就被卷出画面（用户实测：大字号+伴奏立刻进来，
+ * 全程看不到曲名）。
  */
 export function scrollTargetY(
   ranges: readonly LineTickRange[],
@@ -137,6 +142,7 @@ export function scrollTargetY(
 ): number {
   if (ranges.length === 0) return 0;
   let y = ranges[0]!.y;
+  let inFirst = true;
   for (let i = 0; i < ranges.length; i += 1) {
     const r = ranges[i]!;
     if (tick < r.from) break;
@@ -150,11 +156,17 @@ export function scrollTargetY(
         const ease = q * q * (3 - 2 * q);
         y = r.y + ease * (next.y - r.y);
       }
+      inFirst = i === 0;
       break;
     }
     y = r.y;
+    inFirst = false;
   }
-  return Math.max(0, y * scale - viewportH * 0.38);
+  const target = Math.max(0, y * scale - viewportH * 0.38);
+  if (!inFirst) return target;
+  const r0 = ranges[0]!;
+  const p0 = Math.max(0, Math.min(1, (tick - r0.from) / Math.max(1, r0.to - r0.from)));
+  return target * p0 * p0 * (3 - 2 * p0);
 }
 
 /**

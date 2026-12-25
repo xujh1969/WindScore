@@ -108,6 +108,8 @@ export interface PadPending {
   /** 每个音的音级（休止符 0，仅显示用） */
   degrees: number[];
   cands: TierCandidate[];
+  /** 跨拍档的默认按拍分桶（每桶音数）；用于「精修单个拍桶」入口 */
+  buckets?: number[];
 }
 
 export interface PadActions {
@@ -148,8 +150,8 @@ export interface PadActions {
   group: (ticks: number) => void;
   /** 应用某个常用组合候选（与属性面板候选同一写回路径） */
   applyGroup: (cand: TierCandidate) => void;
-  /** 打开自定义组合弹窗（依附当前候选） */
-  openCustomGroup: () => void;
+  /** 打开自定义组合弹窗；跨拍档传桶号 = 只精修该拍桶，缺省 = 整段 */
+  openCustomGroup: (bucketIndex?: number) => void;
   /** 取消本次组合，收起候选 */
   cancelGroup: () => void;
   /**
@@ -259,7 +261,7 @@ interface Props {
   /**
    * 音值组合档位：减时线细分档 + 整数拍跨拍连音档（GB/T 46845—2025
    * §6.3.12，按小节容量给到 8 拍；4/4 等单拍子也有 2/3/4 拍档）。
-   * ok 由编辑器按当前选中音数算好（跨拍档只在能凑成连音时点亮）。
+   * ok 由编辑器按当前选中音数算好（跨拍档按单位拍自动拆成多组，或放连音）。
    */
   groupTargets: { label: string; ticks: number; ok: boolean }[];
   /** 当前选中的音符数：决定音值组合哪几档可用（2–8 个音） */
@@ -839,13 +841,29 @@ export function PadBody({
             <div className="v2-pad-cands">
               {pending.cands.map((c, i) => {
                 const g = candidateGlyph(c, pending.ticks);
+                const splits: number[] = [];
+                if (c.buckets) {
+                  let at = 0;
+                  for (const m of c.buckets.slice(0, -1)) { at += m; splits.push(at); }
+                }
                 return (
                   <button key={i} className="v2-btn" title={c.label} onClick={() => actions.applyGroup(c)}>
-                    <GroupGlyph degrees={pending.degrees} beams={g.beams} tuplet={c.tuplet} dots={g.dots} dashes={g.dashes} />
+                    <GroupGlyph degrees={pending.degrees} beams={g.beams} tuplet={c.tuplet} dots={g.dots} dashes={g.dashes} splits={splits.length ? splits : undefined} />
                   </button>
                 );
               })}
             </div>
+            {pending.buckets ? (
+              <div className="v2-pad-tools">
+                <span className="v2-field-label">只精修某一拍</span>
+                {pending.buckets.map((m, bi) => (
+                  <button key={bi} className="v2-btn" title={"打开自定义组合，只改第 " + (bi + 1) + " 拍（" + m + " 音）内部的写法"}
+                    onClick={() => actions.openCustomGroup(bi)}>
+                    {"第 " + (bi + 1) + " 拍（" + m + " 音）"}
+                  </button>
+                ))}
+              </div>
+            ) : null}
             <div className="v2-pad-tools">
               <button className="v2-btn" onClick={() => actions.openCustomGroup()}>
                 自定义组合…

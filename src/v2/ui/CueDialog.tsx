@@ -3,6 +3,8 @@ import {
   appendGraceBefore,
   applyTier,
   applyTier as applyTierOp,
+  applySpanTier,
+  defaultSpanBuckets,
   autoGroupBeats,
   cycleDot,
   extendSlurRight,
@@ -101,6 +103,7 @@ export function CueDialog({ score, anchorId, anchorLabel, existing, preserveText
   }));
   const [pending, setPending] = useState<{ ids: string[]; ticks: number; cands: TierCandidate[] } | null>(null);
   const [customGroupOpen, setCustomGroupOpen] = useState(false);
+  const [customBucket, setCustomBucket] = useState<number | null>(null);
   const [msg, setMsg] = useState('');
   const clockRef = useRef<BeatClock>(new BeatClock(90));
 
@@ -287,12 +290,17 @@ export function CueDialog({ score, anchorId, anchorLabel, existing, preserveText
     },
     applyGroup: (cand) => {
       if (!pending) return;
-      const next = applyTier(draft, pending.ids, pending.ticks, cand.ticks, cand.tuplet, cand.dots);
+      const next = cand.buckets
+        ? applySpanTier(draft, pending.ids, cand.buckets, cand.ticks, cand.dots)
+        : applyTier(draft, pending.ids, pending.ticks, cand.ticks, cand.tuplet, cand.dots);
       if (next) commit({ score: next });
       setPending(null);
     },
-    openCustomGroup: () => {
-      if (pending) setCustomGroupOpen(true);
+    openCustomGroup: (bucketIndex) => {
+      if (pending) {
+        setCustomBucket(bucketIndex ?? null);
+        setCustomGroupOpen(true);
+      }
     },
     cancelGroup: () => setPending(null),
     del: (ctrl) => {
@@ -334,6 +342,20 @@ export function CueDialog({ score, anchorId, anchorLabel, existing, preserveText
     })),
     [beat, selectedTimedIds.length],
   );
+  /** 自定义组合弹窗：跨拍档传了桶号就只精修该拍桶，否则整段 */
+  const customTarget = useMemo(() => {
+    if (!customGroupOpen || !pending) return null;
+    const buckets = customBucket !== null ? defaultSpanBuckets(pending.ids.length, pending.ticks, beat) : null;
+    if (customBucket !== null && !buckets) return null;
+    const offset = buckets ? buckets.slice(0, customBucket!).reduce((a, b) => a + b, 0) : 0;
+    const ids = buckets ? pending.ids.slice(offset, offset + buckets[customBucket!]!) : pending.ids;
+    const cand = pending.cands.find((c) => c.buckets);
+    const total = buckets
+      ? (cand ? cand.ticks.slice(offset, offset + ids.length).reduce((a, b) => a + b, 0)
+        : Math.round(pending.ticks / buckets.length))
+      : pending.ticks;
+    return { ids, total };
+  }, [customGroupOpen, customBucket, pending, beat]);
 
   const timeline = useMemo(() => buildTimeline(draft), [draft]);
 
@@ -390,6 +412,7 @@ export function CueDialog({ score, anchorId, anchorLabel, existing, preserveText
           return e && e.kind === 'note' ? (e as NoteEvent).degree : 0;
         }),
         cands: pending.cands,
+        buckets: defaultSpanBuckets(pending.ids.length, pending.ticks, beat) ?? undefined,
       }
     : null;
 
@@ -598,9 +621,9 @@ export function CueDialog({ score, anchorId, anchorLabel, existing, preserveText
       {/* 自定义音值组合弹窗（与主编辑器同一组件，作用于草稿） */}
       {customGroupOpen && pending ? (
         <CustomGroupDialog
-          totalTicks={pending.ticks}
+          totalTicks={customTarget?.total ?? pending.ticks}
           beat={meterAt(draft, snap.cursor)}
-          members={pending.ids.map((id) => {
+          members={(customTarget?.ids ?? pending.ids).map((id) => {
             const e = draft.events.find((x) => x.id === id);
             return {
               id,
@@ -608,22 +631,24 @@ export function CueDialog({ score, anchorId, anchorLabel, existing, preserveText
               degree: e && e.kind === 'note' ? e.degree : 0,
             };
           })}
-          initialTicks={pending.ids.map((id) => {
+          initialTicks={(customTarget?.ids ?? pending.ids).map((id) => {
             const e = draft.events.find((x) => x.id === id);
             return e && (e.kind === 'note' || e.kind === 'rest') ? e.ticks : 0;
           })}
           initialTuplet={
             draft.groups.find(
-              (g) => g.totalTicks === pending.ticks && pending.ids.every((id) => g.memberIds.includes(id)),
+              (g) => g.totalTicks === (customTarget?.total ?? pending.ticks)
+                && (customTarget?.ids ?? pending.ids).every((id) => g.memberIds.includes(id)),
             )?.tuplet
           }
           onApply={(ticks, tuplet, dots) => {
-            const next = applyTierOp(draft, pending.ids, pending.ticks, ticks, tuplet, dots);
+            const next = applyTierOp(draft, customTarget?.ids ?? pending.ids, customTarget?.total ?? pending.ticks, ticks, tuplet, dots);
             if (next) commit({ score: next });
             setCustomGroupOpen(false);
+            setCustomBucket(null);
             setPending(null);
           }}
-          onClose={() => setCustomGroupOpen(false)}
+          onClose={() => { setCustomGroupOpen(false); setCustomBucket(null); }}
         />
       ) : null}
     </div>

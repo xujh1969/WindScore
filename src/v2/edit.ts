@@ -1556,6 +1556,8 @@ export interface TierCandidate {
    * （beamCount(36)=0，也没有增时线），数字看着是一拍响出来只有 0.75。
    */
   dots?: (0 | 1 | 2)[];
+  /** 按拍分桶时每桶的音数（与 ticks 同序切片；缺省 = 整段一个组，沿用旧路径） */
+  buckets?: number[];
 }
 
 export function beatLabel(t: number): string {
@@ -1689,6 +1691,91 @@ export function candidatesFor(n: number, totalTicks: number): TierCandidate[] {
   return out.filter(legal);
 }
 
+/** 把 n 拆成 k 个正整数（有序），用于按拍分桶 */
+function compositions(n: number, k: number): number[][] {
+  if (!Number.isInteger(n) || !Number.isInteger(k) || n < k || k < 1) return [];
+  const out: number[][] = [];
+  const rec = (left: number, parts: number[]): void => {
+    if (parts.length === k - 1) { out.push([...parts, left]); return; }
+    const max = left - (k - 1 - parts.length);
+    for (let x = 1; x <= max; x += 1) rec(left - x, [...parts, x]);
+  };
+  rec(n, []);
+  return out;
+}
+const spread = (a: number[]): number => Math.max(...a) - Math.min(...a);
+const byBalance = (a: TierCandidate, b: TierCandidate): number =>
+  Math.max(...a.ticks) / Math.min(...a.ticks) - Math.max(...b.ticks) / Math.min(...b.ticks);
+
+/**
+ * 跨拍总时值档位的候选：档位 = 选区重分配后的**总时值**；超过连通单位时
+ * 按单位拍拆成 k 个桶，每桶独立成组、桶界落在拍线上（4/4 八音四拍 =
+ * 2+2+2+2 四组），组内时值仍受 I2 约束。跨拍连音候选照旧保留。
+ */
+export function spanCandidates(n: number, totalTicks: number, beat?: string): TierCandidate[] {
+  if (!Number.isInteger(n) || n < 1 || n > MAX_TUPLET_NOTES
+    || !Number.isFinite(totalTicks) || totalTicks <= 0 || !Number.isInteger(totalTicks)) return [];
+  const unit = beat ? groupTicks(beat) : 0;
+  const base = candidatesFor(n, totalTicks);
+  if (!unit || totalTicks <= unit) return base;
+  const out: TierCandidate[] = base.filter((c) => c.tuplet);
+  const k = Math.round(totalTicks / unit);
+  if (k < 2 || k > 8 || Math.abs(totalTicks - k * unit) > 1e-9) return out;
+  // 桶分配优先最均衡：8 音 4 拍 → 2+2+2+2，7 音 4 拍 → 2+2+2+1
+  const comps = compositions(n, k).sort((a, b) => {
+    const d = spread(a) - spread(b);
+    if (d !== 0) return d;
+    return a.join(',') > b.join(',') ? -1 : a.join(',') < b.join(',') ? 1 : 0;
+  });
+  const seen = new Set<string>();
+  for (const comp of comps) {
+    const per = comp.map((m): TierCandidate[] => {
+      const raw = unit !== TICKS_PER_BEAT ? compoundCandidates(m, unit) : [];
+      return (raw.length ? raw : candidatesFor(m, unit)).filter((c) => !c.tuplet).sort(byBalance).slice(0, 3);
+    });
+    if (per.some((list) => list.length === 0)) continue;
+    const count = per.reduce((acc, list) => acc * list.length, 1);
+    const combos: TierCandidate[][] = [];
+    for (let idx = 0; idx < count && combos.length < 8; idx += 1) {
+      let x = idx;
+      const choice: TierCandidate[] = [];
+      for (const list of per) { choice.push(list[x % list.length]); x = Math.floor(x / list.length); }
+      combos.push(choice);
+    }
+    combos.sort((a, b) => byBalance(
+      { label: '', ticks: a.flatMap((c) => c.ticks) },
+      { label: '', ticks: b.flatMap((c) => c.ticks) },
+    ));
+    for (const choice of combos) {
+      const ticks = choice.flatMap((c) => c.ticks);
+      const dots = choice.flatMap((c): (0 | 1 | 2)[] =>
+        c.dots ?? c.ticks.map((t): 0 | 1 | 2 => decodeDuration(t)?.dots ?? 0));
+      const key = ticks.join(',') + '|' + dots.join(',');
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push({
+        label: '按拍 ' + k + ' 组（' + comp.join('+') + '）：' + choice.map((c) => c.label).join(' / '),
+        ticks, dots, buckets: comp,
+      });
+      if (out.length >= 12) return out;
+    }
+    if (out.length >= 12) return out;
+  }
+  return out;
+}
+
+/** 选区超一拍时「精修单个拍桶」的默认分桶（取首个按拍候选，或最均衡分配） */
+export function defaultSpanBuckets(n: number, totalTicks: number, beat: string): number[] | null {
+  const unit = groupTicks(beat);
+  if (n < 2 || totalTicks <= unit) return null;
+  const k = Math.round(totalTicks / unit);
+  if (k < 2 || k > 8 || Math.abs(totalTicks - k * unit) > 1e-9) return null;
+  const hit = spanCandidates(n, totalTicks, beat).find((c) => c.buckets)?.buckets;
+  if (hit) return hit;
+  const comps = compositions(n, k).sort((a, b) => spread(a) - spread(b));
+  return comps[0] ?? null;
+}
+
 /**
  * 3 分体系大拍的常用划分（手册 §4.2/§4.3）：在大拍的 **3 个小拍网格**上枚举——
  * 每个小拍要么与相邻格合并成附点值（2 格 = 附点四分）、要么整格 1 音、
@@ -1760,12 +1847,7 @@ export function groupCandidates(n: number, totalTicks: number, beat?: string): T
     const cands = compoundCandidates(n, totalTicks);
     if (cands.length) return cands;
   }
-  const all = candidatesFor(n, totalTicks);
-  // 跨拍档（总时值超过连通大拍）：只有连音组能合法跨拍（GB/T 46845—2025
-  // §6.3.12 连音均分原时值），普通减时线组不能跨拍（I2）——过滤掉普通候选，
-  // 否则应用「均分」就会建出违反 I2 的组
-  if (unit && totalTicks > unit) return all.filter((c) => c.tuplet);
-  return all;
+  return spanCandidates(n, totalTicks, beat);
 }
 
 /**
@@ -1975,6 +2057,37 @@ export function applyTier(
       return e;
     }),
   };
+}
+
+
+/**
+ * 按拍分桶应用档位：把候选的 buckets 切段，每桶单独建一个合法拍内组。
+ * 复用 applyTier 的选区校验与旧组解散逻辑逐桶写回；桶间不相交，
+ * 后一桶不会解散前一桶新写的组。
+ */
+export function applySpanTier(
+  score: Score,
+  ids: string[],
+  buckets: number[],
+  ticks: number[],
+  dots?: (0 | 1 | 2)[],
+): Score | null {
+  if (!Array.isArray(buckets) || buckets.length < 2 || buckets.length > 8) return null;
+  if (buckets.some((b) => !Number.isInteger(b) || b < 1)) return null;
+  if (buckets.reduce((a, b) => a + b, 0) !== ids.length) return null;
+  if (ticks.length !== ids.length || (dots && dots.length !== ids.length)) return null;
+  let s: Score | null = score;
+  let offset = 0;
+  for (const m of buckets) {
+    const sliceIds = ids.slice(offset, offset + m);
+    const sliceTicks = ticks.slice(offset, offset + m);
+    const sliceDots = dots?.slice(offset, offset + m);
+    const bucketTotal = sliceTicks.reduce((a, b) => a + b, 0);
+    s = applyTier(s, sliceIds, bucketTotal, sliceTicks, undefined, sliceDots);
+    if (!s) return null;
+    offset += m;
+  }
+  return s;
 }
 
 /**

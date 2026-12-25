@@ -9,6 +9,7 @@ export function GroupGlyph({
   tuplet,
   dots,
   dashes,
+  splits,
 }: {
   degrees: number[];
   /** 每个音的减时线条数 */
@@ -18,8 +19,11 @@ export function GroupGlyph({
   dots?: (0 | 1 | 2)[];
   /** 每个音的增时线数（超过一拍的成员，如 6/4 的附点二分 = `1-.`） */
   dashes?: number[];
+  /** 组界（新组首音下标）；按拍分桶候选用它把同层减时线断成多条 */
+  splits?: number[];
 }) {
   const max = Math.max(0, ...beams);
+  const splitSet = new Set(splits ?? []);
   const n = degrees.length || 1;
   return (
     <span className="v2-ggroup">
@@ -49,7 +53,7 @@ export function GroupGlyph({
           const runs: number[][] = [];
           for (const j of idx) {
             const last = runs[runs.length - 1];
-            if (last && j === last[last.length - 1] + 1) last.push(j);
+            if (last && j === last[last.length - 1] + 1 && !splitSet.has(j)) last.push(j);
             else runs.push([j]);
           }
           // 与 canvas 一致：一级线贴着音符，级别越大越往下（短线在长线下方）

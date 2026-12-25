@@ -26,7 +26,7 @@ import {
   notationLyricFontSize,
 } from '../src/v2/notationFont';
 import { BeatClock } from '../src/v2/clock';
-import { videoGeometry, videoLayoutFor } from '../src/v2/export/video';
+import { scrollTargetY, videoGeometry, videoLayoutFor } from '../src/v2/export/video';
 import { DEFAULT_META, isFatalIssue, parseDsl, parseUnisonTargets, renderNoteToken, serializeDsl } from '../src/v2/dsl';
 import { expandUnisons } from '../src/v2/unison';
 import type { BarlineEvent, RestEvent } from '../src/v2/types';
@@ -73,6 +73,8 @@ import {
   dynamicAt,
   extendPrev,
   candidateGlyph,
+  applySpanTier,
+  defaultSpanBuckets,
   groupCandidates,
   groupTiers,
   groupTierOptions,
@@ -2258,6 +2260,21 @@ console.log('\n[GB 中实用度记号 · 琶音 / 震音 / 虚小节线 / 散板
       !!vStaff21.staff && !!vStaff42.staff &&
         Math.abs((vStaff42.staff.lines[0].symbols[0]?.x ?? 0) / (vStaff21.staff.lines[0].symbols[0]?.x ?? 1) - 2) < 1e-6,
     );
+    // 开场先看到标题：大字号时稳态偏移（行中心-视口38%）会把标题卷出画面，
+    // scrollTargetY 在第一行的时间跨度内从 0 平滑滚到稳态（用户实测）
+    const PB = TICKS_PER_BEAT;
+    const sr = (a: number, b: number, c: number) => ({ from: a, to: b, y: c });
+    const ranges = [sr(0, PB * 4, 500), sr(PB * 4, PB * 8, 900)];
+    const target1 = 500 - 800 * 0.38;
+    check('开场滚动量从 0 起步（标题完整可见）', scrollTargetY(ranges, 0, 1, 800) === 0);
+    // 第一行结尾已按行过渡规则滑到下一行的 y（900），稳态 = 900-304；开场混合到此处恰为该稳态
+    check('第一行结束时滚到下一行稳态位置', Math.abs(scrollTargetY(ranges, PB * 4, 1, 800) - 596) < 1e-9);
+    check('第一行后段介于开场与稳态之间', scrollTargetY(ranges, PB * 3.5, 1, 800) > target1 * 0.5, String(scrollTargetY(ranges, PB * 3.5, 1, 800)));
+    const mid = scrollTargetY(ranges, PB * 2, 1, 800);
+    check('开场滚动平滑推进且未到稳态', mid > 0 && mid < target1, String(mid));
+    check('后续行不受开场影响（直接落稳态）',
+      Math.abs(scrollTargetY([sr(0, PB, 500), sr(PB, PB * 2, 900)], PB * 1.5, 1, 800) - 596) < 1e-9);
+    check('小字号稳态为 0 时开场无位移', scrollTargetY([sr(0, PB * 4, 200)], 0, 1, 800) === 0);
   }
 
   // 字间距：@space 是「目标净空隙」档位，5 档比 0 档每格宽
@@ -2448,7 +2465,8 @@ console.log('\n[GB 中实用度记号 · 琶音 / 震音 / 虚小节线 / 散板
   const base = parseDsl('@format 3\n@beat 4/4\n\n5 6 7 1 ||\n').score!;
   const ids = base.events.filter((e) => e.kind === 'note').slice(0, 3).map((e) => e.id);
   const cands = groupCandidates(3, P * 2, '4/4');
-  check('4/4 的 2 拍档给出 3 连音候选', cands.length > 0 && cands.every((c) => c.tuplet === 3),
+  check('4/4 的 2 拍档首推 3 连音候选（另有按拍拆组候选）', cands.length > 0 && cands[0]!.tuplet === 3
+    && cands.some((c) => c.tuplet === 3),
     cands.map((c) => c.label).join(' | '));
   const applied = applyTierOp(base, ids, P * 2, cands[0]!.ticks, cands[0]!.tuplet, cands[0]!.dots);
   check('4/4 两拍三连音应用后零违反', !!applied && validateGroups(applied).length === 0,
@@ -2554,13 +2572,15 @@ console.log('\n[GB 中实用度记号 · 琶音 / 震音 / 虚小节线 / 散板
     check(`n=${n} 非跨拍档不超过连通单位（1 拍）`,
       list.filter((t) => t.ticks <= TICKS_PER_BEAT).length > 0,
       list.map((t) => t.label).join(','));
-    check(`n=${n} 跨拍档只给连音候选`,
-      cross.every((t) => groupCandidates(n, t.ticks, '4/4').every((c) => !!c.tuplet)),
+    check(`n=${n} 跨拍档候选均按拍拆组或连音`,
+      cross.every((t) => groupCandidates(n, t.ticks, '4/4').every((c) => !!c.buckets || !!c.tuplet)),
       cross.map((t) => t.label).join(','));
     check(`n=${n} 给出的档位都能整除`, list.length > 0, list.map((t) => t.label).join(','));
     for (const t of list) {
       const cand = groupCandidates(n, t.ticks, '4/4')[0]!;
-      const next = applyTierOp(score, ids.slice(0, n), t.ticks, cand.ticks, cand.tuplet, cand.dots);
+      const next = cand.buckets
+        ? applySpanTier(score, ids.slice(0, n), cand.buckets, cand.ticks, cand.dots)
+        : applyTierOp(score, ids.slice(0, n), t.ticks, cand.ticks, cand.tuplet, cand.dots);
       check(
         `n=${n} 「${t.label}」应用后零违反`,
         !!next && validateGroups(next).length === 0,
@@ -2569,11 +2589,11 @@ console.log('\n[GB 中实用度记号 · 琶音 / 震音 / 虚小节线 / 散板
     }
   }
 
-  check('n=4 不再给出 2 拍', !groupTiers(4, '4/4').some((t) => t.ticks === TICKS_PER_BEAT * 2));
-  check('n=4 不再给出 3 拍', !groupTiers(4, '4/4').some((t) => t.ticks === TICKS_PER_BEAT * 3));
+  check('n=4 给出 2/3/4 拍（按拍自动拆组）', [2, 3, 4].every((b) =>
+    groupTiers(4, '4/4').some((t) => t.ticks === TICKS_PER_BEAT * b)));
   check('n=4 不再给出 1/4 拍（每音 3 tick 非法）', !groupTiers(4, '4/4').some((t) => t.ticks === TICKS_PER_BEAT * 1 / 4));
   check('n=2 保留 1/4 拍（每音 6 tick 合法）', groupTiers(2, '4/4').some((t) => t.ticks === TICKS_PER_BEAT * 1 / 4));
-  check('n=8 只剩 1 拍', groupTiers(8, '4/4').every((t) => t.ticks === TICKS_PER_BEAT));
+  check('n=8 给出 4 拍（拆成 4 组）', groupTiers(8, '4/4').some((t) => t.ticks === TICKS_PER_BEAT * 4));
 
   // 候选划分本身也不能吐非法 tick
   check('候选剔除非法划分', candidatesFor(4, 12).length === 0);
@@ -3789,7 +3809,9 @@ const blank = (): Score => ({
             continue;
           }
           // 3) 写回零违反
-          const applied = applyTierOp(base, allIds.slice(0, n), tier.ticks, c.ticks, c.tuplet, c.dots);
+          const applied = c.buckets
+            ? applySpanTier(base, allIds.slice(0, n), c.buckets, c.ticks, c.dots)
+            : applyTierOp(base, allIds.slice(0, n), tier.ticks, c.ticks, c.tuplet, c.dots);
           const viols = applied ? validateGroups(applied) : [{ code: 'NULL', message: 'applyTierOp 返回 null' }];
           if (viols.length) {
             bad += 1;
@@ -7722,5 +7744,61 @@ console.log('\n[自定义记号放宽到 4 字符]');
   check('输入框上限与提示文案已放宽到 4', fields.includes('slice(0, 4)') && !fields.includes('slice(0, 3)') && fields.includes('≤4 字') && fields.includes('最多 4 个汉字'));
 }
 
+
+console.log('\n[音值组合 · 按拍分桶（默认开启的跨拍总时值档位）]');
+{
+  const P = TICKS_PER_BEAT;
+  const s8 = parseDsl('@format 3\n@beat 4/4\n\n5 6 7 1 2 3 4 5 ||\n').score!;
+  const ids8 = s8.events.filter((e) => e.kind === 'note').map((e) => e.id);
+  const tiers8 = groupTierOptions('4/4');
+  for (const b of [4, 3, 2, 1]) {
+    check('8 音可选 ' + b + ' 拍档', tiers8.some((t) => t.ticks === P * b && groupCandidates(8, t.ticks, '4/4').length > 0));
+  }
+  check('8 音的 1/2 与 1/4 拍档因超出三十二分粒度而禁用',
+    [0.5, 0.25].every((b) => !groupCandidates(8, P * b, '4/4').length));
+  check('2 音可选 1/2 与 1/4 拍档',
+    [0.5, 0.25].every((b) => groupCandidates(2, P * b, '4/4').length > 0));
+  const c4 = groupCandidates(8, P * 4, '4/4').find((c) => c.buckets);
+  check('8 音 4 拍首选 2+2+2+2 四桶', !!c4 && JSON.stringify(c4.buckets) === JSON.stringify([2, 2, 2, 2]),
+    JSON.stringify(c4?.buckets));
+  check('每桶总时值恰为一拍', !!c4 && [0, 1, 2, 3].every((b) =>
+    c4.ticks.slice(b * 2, b * 2 + 2).reduce((a, x) => a + x, 0) === P), JSON.stringify(c4?.ticks));
+  const a8 = c4 ? applySpanTier(s8, ids8, c4.buckets!, c4.ticks, c4.dots) : null;
+  check('8 音 4 拍按拍写回零违反', !!a8 && validateGroups(a8).length === 0,
+    validateGroups(a8 ?? s8).map((v) => v.code + ':' + v.message).join(' / '));
+  check('8 音 4 拍产出 4 个独立拍内组', !!a8 && a8.groups.filter((g) =>
+    g.memberIds.some((id) => ids8.includes(id))).length === 4,
+    JSON.stringify(a8?.groups.map((g) => g.memberIds.length)));
+  const rt8 = parseDsl(serializeDsl(a8!));
+  check('8 音 4 拍序列化回读无错且时值守恒', !rt8.errors.length && rt8.score!.events.filter((e) => e.kind === 'note')
+    .every((e, i) => e.ticks === (a8!.events.filter((x) => x.kind === 'note')[i] as NoteEvent).ticks),
+    rt8.errors.join(' / '));
+  const lay8 = layoutScore(a8!, { contentWidth: 1400 });
+  const items8 = lay8.lines[0].items.filter((i) => ids8.includes(i.eventId));
+  const beams1 = lay8.lines.flatMap((l) => l.beams).filter((b) => b.level === 1);
+  check('减时线画成 4 条独立短线而非贯穿长线',
+    items8.length === 8 && beams1.length >= 4 && beams1.every((b) =>
+      b.x1 - b.x0 < (items8[7].x + items8[7].w - items8[0].x) * 0.6),
+    JSON.stringify(beams1.map((b) => [Math.round(b.x0), Math.round(b.x1)])));
+
+  const s7 = parseDsl('@format 3\n@beat 4/4\n\n5 6 7 1 2 3 4 ||\n').score!;
+  const ids7 = s7.events.filter((e) => e.kind === 'note').map((e) => e.id);
+  const c7 = groupCandidates(7, P * 4, '4/4').find((c) => c.buckets);
+  check('7 音 4 拍首选 2+2+2+1', !!c7 && JSON.stringify(c7.buckets) === JSON.stringify([2, 2, 2, 1]),
+    JSON.stringify(c7?.buckets));
+  const a7 = c7 ? applySpanTier(s7, ids7, c7.buckets!, c7.ticks, c7.dots) : null;
+  check('7 音 4 拍写回零违反 + 4 组', !!a7 && validateGroups(a7).length === 0
+    && a7.groups.filter((g) => g.memberIds.some((id) => ids7.includes(id))).length === 4,
+    validateGroups(a7 ?? s7).map((v) => v.code + ':' + v.message).join(' / '));
+  check('7 音 4 拍序列化回读无错', !parseDsl(serializeDsl(a7!)).errors.length);
+
+  check('defaultSpanBuckets 8 音 4 拍 = 2+2+2+2',
+    JSON.stringify(defaultSpanBuckets(8, P * 4, '4/4')) === JSON.stringify([2, 2, 2, 2]));
+  check('defaultSpanBuckets 单拍档返回 null', defaultSpanBuckets(8, P, '4/4') === null);
+  check('2 音凑 4 拍（无法整数分桶）不给普通分桶候选',
+    !groupCandidates(2, P * 4, '4/4').some((c) => c.buckets));
+  check('6/8 的 2 拍档不是大拍整数倍，仍只给连音候选',
+    groupCandidates(3, P * 2, '6/8').every((c) => !!c.tuplet));
+}
 console.log(failed === 0 ? '\nV2 M0 PASS' : `\nV2 M0 FAIL (${failed})`);
 process.exit(failed === 0 ? 0 : 1);

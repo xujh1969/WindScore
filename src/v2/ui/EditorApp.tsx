@@ -26,6 +26,8 @@ import type { PackBundle } from './packBundle';
 import {
   appendGraceBefore,
   applyTier as applyTierOp,
+  applySpanTier as applySpanTierOp,
+  defaultSpanBuckets,
   autoGroupBeats,
   cycleDot,
   popGraceBefore,
@@ -463,6 +465,7 @@ export function EditorApp({ entry = 'app', androidItem, androidDark, androidPrev
   const [metronomeFollow, setMetronomeFollow] = useState(false);
   /** 自定义音值组合弹窗（依附于 pending 的选区与目标时值） */
   const [customGroupOpen, setCustomGroupOpen] = useState(false);
+  const [customBucket, setCustomBucket] = useState<number | null>(null);
   /** 小字谱编辑弹窗的目标。cueId 让 OCR 产物的**文本锚**（@小谱 2-3）也能被编辑：
    *  旧逻辑只按 anchorId 查 existing，文本锚永远查不到 → 用户反复点音符+按钮也找不回。 */
   const [cueTarget, setCueTarget] = useState<{
@@ -2607,6 +2610,24 @@ export function EditorApp({ entry = 'app', androidItem, androidDark, androidPrev
     }));
   }, [score, snap.cursor, selectedTimedIds.length]);
 
+  /** 自定义组合弹窗的作用域：跨拍档传了桶号就只精修该拍桶，否则整段 */
+  const customTarget = useMemo(() => {
+    if (!customGroupOpen || !pending) return null;
+    const beat = meterAt(score, snap.cursor);
+    const buckets = customBucket !== null
+      ? defaultSpanBuckets(pending.ids.length, pending.ticks, beat)
+      : null;
+    if (customBucket !== null && !buckets) return null;
+    const offset = buckets ? buckets.slice(0, customBucket!).reduce((a, b) => a + b, 0) : 0;
+    const ids = buckets ? pending.ids.slice(offset, offset + buckets[customBucket!]!) : pending.ids;
+    const cand = pending.cands.find((c) => c.buckets);
+    const total = buckets
+      ? (cand ? cand.ticks.slice(offset, offset + ids.length).reduce((a, b) => a + b, 0)
+        : Math.round(pending.ticks / buckets.length))
+      : pending.ticks;
+    return { ids, total };
+  }, [customGroupOpen, customBucket, pending, score, snap.cursor]);
+
   // 属性检查器的焦点：无选区时取光标前一个事件
   /**
    * 属性检查器的焦点 = 方块光标**正压着**的那个事件。
@@ -3251,11 +3272,16 @@ export function EditorApp({ entry = 'app', androidItem, androidDark, androidPrev
       },
       applyGroup: (cand) => {
         if (!pending) return;
-        const next = applyTierOp(score, pending.ids, pending.ticks, cand.ticks, cand.tuplet, cand.dots);
+        const next = cand.buckets
+          ? applySpanTierOp(score, pending.ids, cand.buckets, cand.ticks, cand.dots)
+          : applyTierOp(score, pending.ids, pending.ticks, cand.ticks, cand.tuplet, cand.dots);
         if (next) commit({ ...snap, score: next });
         setPending(null);
       },
-      openCustomGroup: () => setCustomGroupOpen(true),
+      openCustomGroup: (bucketIndex) => {
+        setCustomBucket(bucketIndex ?? null);
+        setCustomGroupOpen(true);
+      },
       cancelGroup: () => setPending(null),
       del: (ctrl) => {
         // 按住 Ctrl/Cmd 点删除 = 只从右往左逐颗删前倚音。没有倚音时什么都不删，
@@ -4932,9 +4958,9 @@ export function EditorApp({ entry = 'app', androidItem, androidDark, androidPrev
       */}
       {customGroupOpen && pending ? (
         <CustomGroupDialog
-          totalTicks={pending.ticks}
+          totalTicks={customTarget?.total ?? pending.ticks}
           beat={meterAt(score, snap.cursor)}
-          members={pending.ids.map((id) => {
+          members={(customTarget?.ids ?? pending.ids).map((id) => {
             const e = score.events.find((x) => x.id === id);
             return {
               id,
@@ -4942,22 +4968,24 @@ export function EditorApp({ entry = 'app', androidItem, androidDark, androidPrev
               degree: e && e.kind === 'note' ? e.degree : 0,
             };
           })}
-          initialTicks={pending.ids.map((id) => {
+          initialTicks={(customTarget?.ids ?? pending.ids).map((id) => {
             const e = score.events.find((x) => x.id === id);
             return e && (e.kind === 'note' || e.kind === 'rest') ? e.ticks : 0;
           })}
           initialTuplet={
             score.groups.find(
-              (g) => g.totalTicks === pending.ticks && pending.ids.every((id) => g.memberIds.includes(id)),
+              (g) => g.totalTicks === (customTarget?.total ?? pending.ticks)
+                && (customTarget?.ids ?? pending.ids).every((id) => g.memberIds.includes(id)),
             )?.tuplet
           }
           onApply={(ticks, tuplet, dots) => {
-            const next = applyTierOp(score, pending.ids, pending.ticks, ticks, tuplet, dots);
+            const next = applyTierOp(score, customTarget?.ids ?? pending.ids, customTarget?.total ?? pending.ticks, ticks, tuplet, dots);
             if (next) commit({ ...snap, score: next });
             setCustomGroupOpen(false);
+            setCustomBucket(null);
             setPending(null);
           }}
-          onClose={() => setCustomGroupOpen(false)}
+          onClose={() => { setCustomGroupOpen(false); setCustomBucket(null); }}
         />
       ) : null}
 
@@ -5656,6 +5684,7 @@ export function EditorApp({ entry = 'app', androidItem, androidDark, androidPrev
                         return e && e.kind === 'note' ? e.degree : 0;
                       }),
                       cands: pending.cands,
+                      buckets: defaultSpanBuckets(pending.ids.length, pending.ticks, meterAt(score, snap.cursor)) ?? undefined,
                     }
                   : null
               }

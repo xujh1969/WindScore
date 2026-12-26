@@ -224,10 +224,16 @@ const main = async (): Promise<void> => {
     while (stWrites.length === 0 && Date.now() < deadline) await sleep(1);
     const firstWrite = stWrites[0] ?? -1;
     await sleep(150);
+    const midWrite = st;
+    await sleep(900);
     const stLate = st;
     check('播放换行确实触发大跨度滚动', stLate - stEarly > 40, `stEarly=${stEarly} stLate=${stLate}`);
-    check('target 跳变当帧直接到位（非 8% 缓动）', Math.abs(firstWrite - stLate) < 3,
-      `firstWrite=${firstWrite} stLate=${stLate} diff=${Math.abs(firstWrite - stLate)}`);
+    check('换行当帧不瞬移（仍停在旧位置）', Math.abs(firstWrite - stEarly) < 3,
+      `firstWrite=${firstWrite} stEarly=${stEarly}`);
+    check('换行平滑过渡：中途位于起止之间', midWrite > stEarly && midWrite < stLate - 5,
+      `stEarly=${stEarly} midWrite=${midWrite} stLate=${stLate}`);
+    check('过渡由多帧连续上移完成', stWrites.filter((v, i, a) => i > 0 && v > a[i - 1]!).length >= 5,
+      `writes=${stWrites.length}`);
   }
 
   root.unmount();

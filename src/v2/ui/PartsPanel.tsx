@@ -153,7 +153,7 @@ export function PartsPanel({ score, activeId, total, readOnly, lyricVerse, onSel
               <label>音量<span className="v2-part-volume"><input autoFocus={readOnly} type="range" min="0" max="1" step="0.05" value={config.gain} onChange={(e) => setConfig({ ...config, gain: Number(e.target.value) })} /><span>{Math.round(config.gain * 100)}%</span></span></label>
               <label className="v2-part-check"><input type="checkbox" checked={!!config.solo} onChange={(e) => setConfig({ ...config, solo: e.target.checked })} />独奏此声部</label>
               <label className="v2-part-check"><input type="checkbox" checked={!!config.muted} onChange={(e) => setConfig({ ...config, muted: e.target.checked })} />静音此声部</label>
-              <label className="v2-part-check"><input type="checkbox" checked={!!config.hidden} disabled={readOnly} onChange={(e) => setConfig({ ...config, hidden: e.target.checked })} />在总谱中隐藏此声部（仍照常播放，可随时重新显示）</label>
+              <label className="v2-part-check"><input type="checkbox" checked={!!config.hidden} onChange={(e) => setConfig({ ...config, hidden: e.target.checked })} />在总谱中隐藏此声部（仍照常播放，可随时重新显示）</label>
             </div>
             <div className="v2-part-dialog-footer"><button type="button" className="v2-btn" onClick={closeDialog}>取消</button><button className="v2-btn" type="submit" disabled={!config.name.trim()}>保存设置</button></div>
           </form> : removing ? <>

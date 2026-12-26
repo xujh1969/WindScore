@@ -13,7 +13,7 @@ import { planJoin, sortByName } from '../src/ocr/adapter/joinPhotos';
 import { diagnoseJps } from '../src/ocr/adapter/scoreDiagnostics';
 import { panBounds } from '../src/ocr/ui/panBounds';
 import { pieceSelectState } from '../src/v2/ui/pieceLabel';
-import { edgeScrollTop, eventScrollTop } from '../src/v2/ui/scoreScroll';
+import { edgeScrollTop, eventScrollTop, playFollowScrollTop } from '../src/v2/ui/scoreScroll';
 import { CARET_BLINK_MS, caretBlinkActive } from '../src/v2/ui/caretBlink';
 import { LIGHT_THEME, paintLayout, resetPaintMetrics } from '../src/v2/paint';
 import {
@@ -7290,6 +7290,19 @@ console.log('\n[简谱编辑键盘快捷键]');
     && eventScrollTop(1500, 3000, 600) === 1200
     && eventScrollTop(100, 3000, 600) === 0
     && eventScrollTop(2900, 3000, 600) === 2400);
+  // 播放换行平滑过渡（旧版一下把下一行拽到画面中间，演奏者容易跟丢）
+  const f0 = playFollowScrollTop(100, 500, -1, false, null, 0);
+  const f1 = playFollowScrollTop(100, 500, 100, true, f0.transition, 1000);
+  const f2 = playFollowScrollTop(100, 500, 500, true, f1.transition, 1400);
+  const f3 = playFollowScrollTop(300, 500, 500, true, f2.transition, 1800);
+  const f4 = playFollowScrollTop(500, 500, 500, true, f3.transition, 1900);
+  check('播放换行：起播直接到位，换行从旧位置平滑过渡而非瞬移',
+    f0.top === 500 && f0.transition === null
+    && f1.top === 100 && f1.transition !== null
+    && Math.abs(f2.top - 300) < 1e-9 && f2.transition !== null
+    && f3.top === 500 && f3.transition === null
+    && f4.top === 500 && f4.transition === null,
+    `f0=${f0.top} f1=${f1.top} f2=${f2.top} f3=${f3.top} f4=${f4.top}`);
   const canvasKb = readFileSync(join(process.cwd(), 'src/v2/ui/ScoreCanvas.tsx'), 'utf8');
   check('记谱 / 对轨 / 播放三块画布都接定位请求，视口滚到首尾或目标事件行',
     (appKb.match(/scrollRequest=\{scrollRequest\}/g) ?? []).length === 2
@@ -7297,7 +7310,12 @@ console.log('\n[简谱编辑键盘快捷键]');
     && canvasKb.includes('edgeScrollTop(req.edge, wrap.scrollHeight, wrap.clientHeight)')
     && canvasKb.includes('lineIndexOfEvent(layout, req.eventId)')
     && canvasKb.includes('eventScrollTop(y, wrap.scrollHeight, wrap.clientHeight)')
+    && canvasKb.includes('playFollowScrollTop(')
     && canvasKb.includes('followRef.current = false;'));
+  const partsKb = readFileSync(join(process.cwd(), 'src/v2/ui/PartsPanel.tsx'), 'utf8');
+  check('只读播放态也能勾选隐藏声部（隐藏只是观看偏好，仍照常播放）',
+    partsKb.includes('在总谱中隐藏此声部')
+    && !/checked=\{!!config\.hidden\}\s+disabled=\{readOnly\}/.test(partsKb));
   check('所有载入入口统一从谱头定位，不再有谱尾光标 / atStart 分支',
     !appKb.includes('cursor: opened.events.length')
     && !appKb.includes('atStart')

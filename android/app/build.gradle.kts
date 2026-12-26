@@ -18,8 +18,8 @@ android {
         minSdk = 28          // Android 9+
         targetSdk = 34
         // 由 npm run version 与 package.json、桌面端同步递增。
-        versionCode = 219
-        versionName = "0.4.92"
+        versionCode = 220
+        versionName = "0.4.93"
     }
 
     signingConfigs {

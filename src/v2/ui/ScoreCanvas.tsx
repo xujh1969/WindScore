@@ -27,7 +27,7 @@ import { lyricTrackNames } from '../lyrics';
 import { noteDigitCenter } from '../layout';
 import { NOTATION_TEXT_FAMILY, notationLyricFontSize, notationDigitInkHeight } from '../notationFont';
 import { hitStaffClef } from '../staffSystems';
-import { edgeScrollTop, eventScrollTop, type ScrollRequest } from './scoreScroll';
+import { edgeScrollTop, eventScrollTop, playFollowScrollTop, type FollowTransition, type ScrollRequest } from './scoreScroll';
 import { CARET_BLINK_MS, caretBlinkActive } from './caretBlink';
 
 /** 一次命中的结果，判定逻辑在 layout.pickAt（纯几何，可单测） */
@@ -531,7 +531,7 @@ const cueRef = useRef<{ eventId: string; beatsLeft: number; pulse: number } | nu
     paintRef.current(headRef.current);
   }, [playStyle]);
 
-  /** 播放跟随的上一帧目标：target 跳变（换 system）时直接到位，别慢慢缓动 */
+  /** 播放跟随的上一帧目标：target 跳变（换 system）时启动平滑过渡 */
   const lastFollowTarget = useRef(-1);
   /** 上一次「保证光标可见」effect 跑时是否处于播放态：暂停那一帧要跳过跟随 */
   const playingBefore = useRef(false);
@@ -802,6 +802,7 @@ const cueRef = useRef<{ eventId: string; beatsLeft: number; pulse: number } | nu
     let lastStyle = playStyleRef.current;
     let trackLayout: LayoutResult | null = null;
     let cachedTrack: ReturnType<typeof buildBallTrack> = null;
+    let followTransition: FollowTransition | null = null;
     // 起播即恢复自动跟随：用户手动滚过之后，本次播放期间不再抢控制权
     followRef.current = true;
     lastFollowTarget.current = -1;
@@ -867,8 +868,9 @@ const cueRef = useRef<{ eventId: string; beatsLeft: number; pulse: number } | nu
       }
       paintRef.current(act ? { eventId: act.entry.eventId, frac: act.progress } : null);
 
-      // 平滑滚动：目标 = 正在播的那一行保持在视口中部；
-      // 每帧只向目标缓动 8%，换行时是滑过去而不是跳过去。
+      // 平滑滚动：目标 = 正在播的那一行保持在视口中部。
+      // 换行 / 反复跳段时不再一下把新行拽到画面中间，而是用约 0.8s
+      // smoothstep 从当前视口缓缓滚过去，演奏者视线能一路跟住（用户实测）。
       // 行是按**事件 id** 找的（展开谱的时间线条目带的是源谱 id），
       // 所以反复回到前一段时，滚动也会跟着回到前面那一行
       const layout = layoutRef.current;
@@ -887,13 +889,15 @@ const cueRef = useRef<{ eventId: string; beatsLeft: number; pulse: number } | nu
             const system = layout.systems?.find((s) => li >= s.from && li < s.to);
             const target = Math.max(0, system ? (system.top + system.bottom) / 2 - wrap.clientHeight / 2 : layout.lines[li].y - wrap.clientHeight / 2);
             if (followRef.current) {
-              // 起播第一帧直接到位。
-              // 换 system（换行 / 反复跳段）时 target 会阶梯式跳变：旧实现仍按
-              // 每帧 8% 缓动，第一帧只走 5px、十几帧才追上，观感就是「跳到
-              // 新行不滚、播到行中间才开始滚」（用户实测）。此时直接到位；
-              // 只在 system 内（target 几乎不变）才用缓动消除细碎抖动。
-              const jumped = !snapped || Math.abs(target - lastFollowTarget.current) > 1;
-              wrap.scrollTop = jumped ? target : wrap.scrollTop + (target - wrap.scrollTop) * 0.08;
+              const step = playFollowScrollTop(
+                wrap.scrollTop, target, lastFollowTarget.current,
+                snapped, followTransition, performance.now(),
+              );
+              wrap.scrollTop = step.top;
+              followTransition = step.transition;
+              lastFollowTarget.current = target;
+            } else {
+              followTransition = null;
               lastFollowTarget.current = target;
             }
             snapped = true;

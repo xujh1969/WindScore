@@ -473,6 +473,13 @@ export interface GlyphMetrics {
   fontSize: number;
 }
 
+/**
+ * 行带 / 行高的最小高度（px，基准 21px 字号，排版时按字号缩放）。
+ * `@lineGap` 可以一路收紧行距（-200…48），但压到这里就算到底：再小行带会变成
+ * 0 或负数——行序会倒，命中框、导出分页、播放滚动拿到非正尺寸。
+ */
+const MIN_ROW_BAND = 8;
+
 /** 基准度量：21px 字号下的全部尺寸 */
 const BASE_INK_HEIGHT = notationDigitInkHeight(21);
 export const GLYPH: GlyphMetrics = {
@@ -718,10 +725,11 @@ export function layoutScore(score: Score, opts: LayoutOptions): LayoutResult {
     hasHairpin ? 56 : 0,
     verses > 0 ? lyricAnchor + ((verses - 1) * lyricStep + lyricFont * .6) / k : 0,
   );
-  // 行间距增量（@lineGap）：在默认行高上等比增加，0 = 内容感知的紧凑行距
+  // 行间距增量（@lineGap，-200…48）：在默认行高上等比增加，0 = 内容感知的紧凑行距。
+  // 负值一路收紧，压到 MIN_ROW_BAND 为止（见常量注释），不能让它把行高变成 0 / 负数。
   const lineGap = opts.lineGap ?? score.meta.lineGap ?? 0;
   // 五线谱模式有自己的谱表高度体系，保持旧行高避免谱表相撞
-  const lineHeight = opts.lineHeight ?? (opts.staffPitchMode
+  const lineHeight = opts.lineHeight ?? Math.max(MIN_ROW_BAND * k, opts.staffPitchMode
     ? glyph.lineHeight + (hasHairpin ? 24 * k : 0) + (hasOctava ? 16 * k : 0) + lineGap * k
     : (2 * Math.max(upNeed, downNeed) + 8 + lineGap) * k);
   // 上下留白：标记层向上到 44px、力度层向下到 34px，
@@ -1800,9 +1808,13 @@ export function layoutScore(score: Score, opts: LayoutOptions): LayoutResult {
       const down = Math.max(21, hairpin ? 56 : dynamic ? 40 : 0,
         ...rowNotes.map(it => (it.octave ?? 0) < 0 ? 19 + -(it.octave ?? 0) * 7 : 0),
         rowVerses ? line.lyricYOff / k + ((rowVerses - 1) * lyricStep + lyricFont * .6) / k : 0);
-      const rowGap = Math.max(4, 12 + lineGap);
-      line.above = (up + rowGap / 2) * k;
-      line.height = (up + down + rowGap) * k;
+      // 行间距增量（@lineGap）：负值把行带一路收到内容相交（相邻行允许轻微重叠），
+      // 底是 MIN_ROW_BAND——再负行带就变负数，行序会倒、命中框也失效。
+      const rowGap = Math.max(12 + lineGap, MIN_ROW_BAND - (up + down));
+      const rowHeight = up + down + rowGap;
+      // above 必须留在行带内（负 @lineGap 时上沿可以压进内容里，但不能越出行带）
+      line.above = Math.max(0, Math.min(rowHeight, up + rowGap / 2)) * k;
+      line.height = rowHeight * k;
       if (line.index === 0 && title && !hasCue && !line.voltas.length && !rowNotes.some(it => it.tongue || it.fermata || it.custom || it.techniques?.length || it.octava)) {
         const titleBottom = Math.max(title.subY + lyricFont * .6, title.tempoY + lyricFont * .6,
           title.rightLines.length ? title.colY + 4 + (title.rightLines.length - 1) * title.rowH + lyricFont * .6 : 0);

@@ -8,13 +8,14 @@ import { mixStems, peakOf, synthNotes, type PcmSource } from '../src/v2/export/m
 
 
 import { parseDsl } from '../src/v2/dsl';
+import { expandScore } from '../src/v2/expand';
 import { buildTimeline, timelineTicks } from '../src/v2/timeline';
 import { constantTempo } from '../src/v2/tempo';
 import type { LayoutResult } from '../src/v2/layout';
 import { lineTickRanges, recordSeconds, scrollTargetY, type VideoRatio } from '../src/v2/export/video';
-import { buildStrip, scrollTargetX, stripTickRanges } from '../src/v2/export/strip';
+import { buildStrip, SYSTEM_GAP, scrollTargetX, stripTickRanges } from '../src/v2/export/strip';
 import { layoutScore } from '../src/v2/layout';
-import { TICKS_PER_BEAT } from '../src/v2/types';
+import { TICKS_PER_BEAT } from '../src/v2/ticks';
 
 let failed = 0;
 function check(name: string, ok: boolean, extra = ''): void {
@@ -362,17 +363,27 @@ console.log('\n[视频 · 横向长条（strip）]');
   const layout = layoutScore(score, { contentWidth: 600 });
   const strip = buildStrip(layout);
   check('单声部长条行数不变（每行横向接续）', strip.layout.lines.length === layout.lines.length);
-  check('长条宽 = 各行拼接（≥ 原行宽）', strip.width >= layout.width, `${strip.width} vs ${layout.width}`);
+  check('长条比按版心宽度拼接更紧凑', strip.width < layout.width * layout.lines.length, `${strip.width} vs ${layout.width * layout.lines.length}`);
   check('长条高约等于一行高', Math.abs(strip.height - layout.lineHeight * 2) < layout.lineHeight, `${strip.height} vs ${layout.lineHeight}`);
   check('title 清空（不重复画标题）', strip.layout.title === null);
+  check('声部名不进入长条', strip.layout.lines.every((ln) => ln.partName === undefined));
+  // 原谱换行处只剩固定间隙：上一行行尾墨迹 → 下一行行首墨迹
+  const itemRight = (ln: LayoutResult['lines'][number]): number => Math.max(...ln.items.map((it) => it.x + it.w));
+  const breakGaps = strip.layout.lines.slice(1).map((ln, i) => (ln.items[0]?.x ?? 0) - itemRight(strip.layout.lines[i]!));
+  check(
+    '换行处不留版心空白（只剩固定间隙）',
+    breakGaps.every((g) => g >= SYSTEM_GAP - 1 && g <= SYSTEM_GAP + 40 * (layout.glyph.fontSize / 21)),
+    breakGaps.map((g) => Math.round(g)).join(','),
+  );
   // 多声部：构造 systems 把两行并成一个系统
   const ensLayout: LayoutResult = {
     ...layout,
-    lines: [layout.lines[0], { ...layout.lines[1], y: layout.lines[0].y + layout.lineHeight }],
+    lines: [{ ...layout.lines[0], partName: '主旋律' }, { ...layout.lines[1], y: layout.lines[0].y + layout.lineHeight, partName: '和声' }],
     systems: [{ from: 0, to: 2, top: 0, bottom: 0, bracketX: 0 }],
   };
   const ens = buildStrip(ensLayout);
   check('两行同系统 → 拼成一组', ens.layout.lines.length === 2);
+  check('多声部声部名也不进入长条', ens.layout.lines.every((ln) => ln.partName === undefined));
   check(
     '组内上下相对位置保留',
     Math.abs((ens.layout.lines[1].y - ens.layout.lines[0].y) - layout.lineHeight) < 1,
@@ -382,13 +393,14 @@ console.log('\n[视频 · 横向长条（strip）]');
   const ranges = stripTickRanges(strip.layout, tl);
   check('时间线条目都能映射到长条 x', ranges.length >= 8, String(ranges.length));
   check('x 随音乐单调不减', ranges.every((r, i) => i === 0 || r.x >= ranges[i - 1].x));
-  // 等宽拼接：相邻两行首项 x 的差恒定（= layout.width + 间隔）
-  const starts = strip.layout.lines.map((ln) => ln.items[0]?.x ?? 0);
-  const deltas = starts.slice(1).map((x, i) => x - starts[i]);
+  // 换行处的横向步长不再明显大于常规音距（旧版是整个版心行宽 + 间隙）
+  const steps = ranges.slice(1).map((r, i) => r.x - ranges[i]!.x).sort((a, b) => a - b);
+  const medianStep = steps[Math.floor(steps.length / 2)] ?? 0;
+  const maxStep = steps[steps.length - 1] ?? 0;
   check(
-    '系统间隔严格恒定',
-    deltas.every((d) => Math.abs(d - deltas[0]) < 0.5),
-    deltas.map((d) => Math.round(d)).join(','),
+    '换行处滚动步长不超过常规音距的 2 倍',
+    maxStep <= Math.max(medianStep * 2, medianStep + SYSTEM_GAP),
+    `max ${Math.round(maxStep)} / median ${Math.round(medianStep)}`,
   );
   const x0 = scrollTargetX(ranges, 0, 2, 800, strip.width);
   const xEnd = scrollTargetX(ranges, timelineTicks(tl), 2, 800, strip.width);
@@ -396,6 +408,137 @@ console.log('\n[视频 · 横向长条（strip）]');
   check('终点钳到长条末端', xEnd <= strip.width * 2 - 800 + 1, `${xEnd} vs max ${strip.width * 2 - 800}`);
   const xMid = scrollTargetX(ranges, timelineTicks(tl) / 2, 2, 800, strip.width);
   check('中段滚动位置在起点与终点之间', xMid >= x0 && xMid <= xEnd, String(xMid));
+}
+
+console.log('\n[视频 · 长条滚动跟随倚音（倚音+本音算一个音簇）]');
+{
+  // 倚音不占时值：同一音的倚音与主音必须并成一个滚动锚点，在本音时值内从左边界
+  // 平滑扫到下一音——旧版给倚音单独设锚点，几帧内扫过倚音再跳到本音（用户实测顿挫）。
+  // 多声部 + 原谱换行处前倚音：也不能因为另一声部更靠右而先到右边再退回。
+  const { score } = parseDsl(
+    '@format 3\n@title 倚音\n@key 1=C\n@beat 4/4\n@bpm 96\n\n'
+    + '1 2 3 4 | 5 6 7 1^ | 2 3 4 5 | 6 7 1 2^ | 3 4 5 6 | 7 1 2 3 | 1 {5}3 3 4 | 5 6 5 4 | 3 3{5} 2 1 | 1 1 2 2 ||',
+  );
+  const layout = layoutScore(score, { contentWidth: 900 });
+  const strip = buildStrip(layout);
+  const tl = buildTimeline(score, constantTempo(96, 0, 0));
+  const ranges = stripTickRanges(strip.layout, tl);
+  const mains = tl.filter((e) => !e.grace);
+  check('每个音只产出一个锚点（倚音不单独占锚点）', ranges.length === mains.length, `${ranges.length} vs ${mains.length}`);
+  const tps = (96 / 60) * TICKS_PER_BEAT;
+  const at = (tick: number): number => scrollTargetX(ranges, tick, 2, 300, strip.width);
+  const step = tps / 30;
+  const items = strip.layout.lines.flatMap((l) => l.items);
+  const graces = tl.filter((e) => e.grace);
+  const mainOf = (e: { eventId: string }): (typeof tl)[number] => tl.find((m) => !m.grace && m.eventId === e.eventId)!;
+  const cases: [string, (typeof tl)[number]][] = [
+    ['前倚音', graces.find((e) => e.endTick === mainOf(e).startTick)!],
+    ['后倚音', graces.find((e) => e.startTick === mainOf(e).endTick)!],
+  ];
+  for (const [label, graceEntry] of cases) {
+    const mainEntry = mainOf(graceEntry);
+    const host = items.find((it) => it.eventId === mainEntry.eventId)!;
+    const clusterStart = Math.min(graceEntry.startTick, mainEntry.startTick);
+    const clusterEnd = Math.max(graceEntry.endTick, mainEntry.endTick);
+    const anchor = ranges.find((r) => r.from === clusterStart);
+    // 前倚音从 paint 的 it.x + 5 起画；后倚音时左边界就是数字墨迹左缘（it.x + pad）
+    const expectedLeft = label === '前倚音' ? host.x + 5 : host.x + layout.glyph.pad;
+    check(`${label}：锚点落在整簇左边界、音簇内无第二个锚点`,
+      !!anchor && Math.abs(anchor.x - expectedLeft) < 0.01
+      && !ranges.some((r) => r.from > clusterStart && r.from < clusterEnd),
+      `${anchor?.x.toFixed(1)} vs ${expectedLeft.toFixed(1)}`);
+    // 在整个音簇时值内逐帧采样：位移均匀（旧版倚音段速度是主音段 5 倍以上）
+    const deltas: number[] = [];
+    let prev: number | null = null;
+    for (let tick = clusterStart; tick <= clusterEnd + 1e-6; tick += step) {
+      const x = at(tick);
+      if (prev !== null) deltas.push(x - prev);
+      prev = x;
+    }
+    const maxD = Math.max(...deltas);
+    const minD = Math.min(...deltas);
+    check(`${label}：本音时值内滚动匀速连续（无中途顿挫）`,
+      minD > 0.3 && maxD <= minD * 1.3 + 0.05,
+      `${minD.toFixed(2)}..${maxD.toFixed(2)} px/帧`);
+  }
+  // 多声部换行处带前倚音：同一时刻取最左、无回退
+  const { score: ens } = parseDsl(
+    '@format 3\n@title 倚音\n@key 1=C\n@beat 4/4\n@bpm 96\n\n'
+    + '@part 1 "主旋律"\n1 2 3 4 | 5 6 7 1^ | 换行 {5}3 3 4 5 | 6 6 5 4 ||\n\n'
+    + '@part 2 "和声"\n3- 3- | 4- 3- | 1- 1- | 7v- 1- ||',
+  );
+  const ensStrip = buildStrip(layoutScore(ens, { contentWidth: 600 }));
+  const ensRanges = stripTickRanges(ensStrip.layout, buildTimeline(ens, constantTempo(96, 0, 0)));
+  check('多声部 + 换行：同一时刻只留一个锚点', new Set(ensRanges.map((r) => r.from)).size === ensRanges.length);
+  check('多声部 + 换行：x 逐音不减', ensRanges.every((r, i) => i === 0 || r.x >= ensRanges[i - 1]!.x));
+}
+
+console.log('\n[视频 · 长条滚动跟随反复]');
+{
+  const stepScale = 2;
+  const viewportW = 300;
+  const frameTicks = ((96 / 60) * TICKS_PER_BEAT) / 30;
+  const sampleScroll = (
+    ranges: ReturnType<typeof stripTickRanges>,
+    stripW: number,
+    totalTicks: number,
+  ): { tick: number; x: number }[] => {
+    const out: { tick: number; x: number }[] = [];
+    for (let f = 0; f * frameTicks <= totalTicks; f += 1) {
+      const tick = f * frameTicks;
+      out.push({ tick, x: scrollTargetX(ranges, Math.min(totalTicks, tick), stepScale, viewportW, stripW) });
+    }
+    return out;
+  };
+
+  // 原谱视图 + |: :|：展开后的第二遍沿用原谱 id，tick 在后、位置在前
+  {
+    const { score } = parseDsl('@format 3\n@title 反复\n@key 1=C\n@beat 4/4\n@bpm 96\n\n|: 1 2 3 4 | 5 6 7 1^ :| 2 2 3 4 ||');
+    const playScore = expandScore(score, { tolerateEnsemble: true }).score ?? score;
+    const tl = buildTimeline(playScore, { mergeTies: false });
+    const strip = buildStrip(layoutScore(score, { contentWidth: 900 }));
+    const ranges = stripTickRanges(strip.layout, tl);
+    const repeatAt = 2 * 4 * TICKS_PER_BEAT; // 两小节反复段结束 → 第二遍从第 1 小节重来
+    const first = ranges.find((r) => r.from === 0)!;
+    const again = ranges.find((r) => r.from === repeatAt)!;
+    check('|: :| 第二遍映射回原谱位置（同一小节同一个 x）', !!first && !!again && Math.abs(again.x - first.x) < 0.01,
+      `${again?.x} vs ${first?.x}`);
+    const series = sampleScroll(ranges, strip.width, timelineTicks(tl));
+    const jump = series.find((s, i) => i > 0 && s.x < series[i - 1]!.x - 30);
+    check('|: :| 反复处滚动往回跳（回滚到反复起点）', !!jump, jump ? `tick ${Math.round(jump.tick)}` : '无回退');
+    // 回滚后继续向前推进：反复段内滚动量与第一遍同小节一致
+    const inRepeat = series.find((s) => s.tick >= repeatAt + frameTicks * 5)!;
+    const inFirst = series.find((s) => s.tick >= frameTicks * 5)!;
+    check('反复段内滚动位置与第一遍同步（光标可见）', Math.abs(inRepeat.x - inFirst.x) < 40,
+      `${inRepeat.x.toFixed(0)} vs ${inFirst.x.toFixed(0)}`);
+  }
+
+  // 小节反复 %：克隆条目带 +rb 后缀，也要找回原谱锚点并回滚
+  {
+    const { score } = parseDsl('@format 3\n@title 反复\n@key 1=C\n@beat 4/4\n@bpm 96\n\n1 2 3 4 | 5 6 5 4 | % | % ||');
+    const tl = buildTimeline(score, { mergeTies: false });
+    check('时间线含 % 反复克隆', tl.some((e) => e.eventId.includes('+rb')));
+    const strip = buildStrip(layoutScore(score, { contentWidth: 900 }));
+    const ranges = stripTickRanges(strip.layout, tl);
+    const repeatAt = 2 * 4 * TICKS_PER_BEAT;
+    const first = ranges.find((r) => r.from === 0)!;
+    const again = ranges.find((r) => r.from === repeatAt)!;
+    check('% 反复克隆找回原谱锚点', !!again && Math.abs(again.x - first.x) < 0.01, `${again?.x} vs ${first?.x}`);
+    const series = sampleScroll(ranges, strip.width, timelineTicks(tl));
+    check('% 反复处滚动往回跳', series.some((s, i) => i > 0 && s.x < series[i - 1]!.x - 30));
+  }
+
+  // 展开谱视图：反复段已物理展开成第二份谱，滚动应一直向前、不回跳
+  {
+    const { score } = parseDsl('@format 3\n@title 反复\n@key 1=C\n@beat 4/4\n@bpm 96\n\n|: 1 2 3 4 | 5 6 7 1^ :| 2 2 3 4 ||');
+    const playScore = expandScore(score, { tolerateEnsemble: true }).score ?? score;
+    const tl = buildTimeline(playScore, { ids: 'own', mergeTies: false });
+    const strip = buildStrip(layoutScore(playScore, { contentWidth: 900 }));
+    const ranges = stripTickRanges(strip.layout, tl);
+    check('展开谱：x 单调不减', ranges.every((r, i) => i === 0 || r.x >= ranges[i - 1]!.x));
+    const series = sampleScroll(ranges, strip.width, timelineTicks(tl));
+    check('展开谱：滚动全程不回跳', series.every((s, i) => i === 0 || s.x >= series[i - 1]!.x - 0.01));
+  }
 }
 
 console.log('\n[导出 · 墨迹自检判据]');

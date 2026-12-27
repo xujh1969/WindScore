@@ -25,6 +25,16 @@ export interface TimelineEntry {
   perc?: boolean;
   /** 这条是倚音（挂在主音上的装饰音），不是主音本身 */
   grace?: boolean;
+  /**
+   * 这条目对应的**谱面事件实例** id（展开后的克隆有自己的 id）。
+   *
+   * 与 `eventId` 不同：`eventId` 默认取原谱 id（反复各遍、倚音、震音细分都会
+   * 是同一个值），`ownId` 能区分：
+   *   - 反复 / 跳转的各遍（`n12~2`、`+rb…`）——各遍是独立的音，要各自滚动；
+   *   - 同一次演奏内的主音 / 前倚音 / 后倚音 / 震音细分 / 八度副本——同属一个音簇。
+   * 导出横幅滚动按它分组（此前按 eventId 会把反复各遍并掉，且认不出 `+rb` 克隆）。
+   */
+  ownId?: string;
   partId?: string;
   gain?: number;
   /** 这条音用什么音色渲染（GM patch 号）：多声部来自声部设置（缺省跟曲目），单声部来自曲目 */
@@ -341,7 +351,7 @@ function buildTimelineCore(score: Score, opts: { ids?: TimelineIdFlavor; mergeTi
 
     if (ev.kind === 'rest') {
       // X 符号（x 变体）：起音时刻打一记打击声；普通休止完全静默
-      out.push({ eventId: eid(ev), startTick: tick, endTick: tick + ev.ticks, degree: 0, octave: 0, midi: null, ...(ev.x ? { perc: true } : {}) });
+      out.push({ eventId: eid(ev), ownId: ev.id, startTick: tick, endTick: tick + ev.ticks, degree: 0, octave: 0, midi: null, ...(ev.x ? { perc: true } : {}) });
       if (ev.repeatBar) {
         const last = repeatRuns[repeatRuns.length - 1];
         if (last && last.start + last.len === tick) last.len += ev.ticks;
@@ -382,6 +392,7 @@ function buildTimelineCore(score: Score, opts: { ids?: TimelineIdFlavor; mergeTi
       for (const g of gBefore) {
         const ge: TimelineEntry = {
           eventId: eid(ev),
+          ownId: ev.id,
           startTick: gs,
           endTick: gs + each,
           degree: g.degree,
@@ -399,6 +410,7 @@ function buildTimelineCore(score: Score, opts: { ids?: TimelineIdFlavor; mergeTi
       for (const g of gAfter) {
         const ge: TimelineEntry = {
           eventId: eid(ev),
+          ownId: ev.id,
           startTick: gs,
           endTick: gs + each,
           degree: g.degree,
@@ -473,6 +485,7 @@ function buildTimelineCore(score: Score, opts: { ids?: TimelineIdFlavor; mergeTi
       for (let p = 0; p < tremParts; p += 1) {
         const te: TimelineEntry = {
           eventId: eid(ev),
+          ownId: ev.id,
           startTick: st,
           endTick: st + seg,
           degree: ev.degree,
@@ -489,6 +502,7 @@ function buildTimelineCore(score: Score, opts: { ids?: TimelineIdFlavor; mergeTi
     } else {
       const me: TimelineEntry = {
         eventId: eid(ev),
+        ownId: ev.id,
         startTick: mainStart,
         endTick: tick + ev.ticks - afterTicks,
         degree: ev.degree,
@@ -526,6 +540,8 @@ function buildTimelineCore(score: Score, opts: { ids?: TimelineIdFlavor; mergeTi
           startTick: e.startTick + rb.len,
           endTick: e.endTick + rb.len,
           eventId: `${e.eventId}+rb${rb.start}`,
+          // 反复段的这一遍是独立的一次演奏：ownId 也要区分，不能被并回上一遍
+          ownId: `${e.ownId ?? e.eventId}+rb${rb.start}`,
         });
       }
     }

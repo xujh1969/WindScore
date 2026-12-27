@@ -70,7 +70,7 @@ export function PlayLayoutDialog(p: PlayLayoutDialogProps) {
             <span>行距</span>
             <input
               type="range"
-              min={-24}
+              min={-200}
               max={48}
               step={1}
               value={p.lineGap}

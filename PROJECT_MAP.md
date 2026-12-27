@@ -63,7 +63,7 @@
 - `pdf.ts` 做分页计划，`vectorPdf.ts` 将图形和离线字体轮廓写入 A4 PDF；`tasks.ts` 串联 PDF 绘制和保存。`ScoreCanvas.onLayout` 将当前排版与参数交给 `ExportDialog`，PDF 直接复用排版、按纸张宽度等比适配，再分页；逐页预览与导出共用 `paintExportPage`。
 - PDF 直接输出矢量路径，文字转曲，不支持全文检索。`pdfDiagnostic.ts` 记录阶段；Tauri `log_pdf_export` 写独立日志，`verify_pdf_export` 在成功前核对落盘头尾和大小。
 - `image.ts` 输出 PNG 长图与 SVG。PNG 以 A4 纸宽按 150/300/600 dpi 分条绘制，逐行验墨，`png.ts` 流式编码并写入 pHYs。回归入口 `scripts/png-reliability.html`；`svg.ts` 把共用绘制器的文字和路径指令记录为矢量元素。
-- `video.ts` 管画面比例、滚动与时长计算；`mix.ts` 离线混音/合成；`encode.ts` 选 WebCodecs 编码器；`videoExport.ts` 串起逐帧视频导出。
+- `video.ts` 管画面比例、滚动与时长计算；`mix.ts` 离线混音/合成；`encode.ts` 选 WebCodecs 编码器；`videoExport.ts` 串起逐帧视频导出。`strip.ts` 把整份排版拉成横向长条：按各系统**实际墨迹**拼接（不取版心行宽），系统之间只留固定间隙，并省掉简谱声部名与五线谱声部标记——原谱换行处不再留白、滚动速度不突跳；编辑视图与播放页仍按原分行显示。滚动跟随把倚音+本音并成一个音簇（受 `timeline.ts` 的 `ownId` 分组，同一次演奏的倚音/震音细分共享、反复各遍各自独立），在本音时值内从左边界匀速扫动；锚点经 `playheadIdCandidates` 解析 `~n`/`#n`/`+rb` 克隆，反复/跳转处允许往回跳（回滚到前面小节，光标保持可见）。
 
 ### 实验性听音成谱：已移除
 

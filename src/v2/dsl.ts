@@ -535,10 +535,11 @@ function parseSingle(text: string, modern = false): ParseResult {
           break;
         }
         case 'linegap': {
-          // 行间距增量（px，按字号比例缩放）。-24–48：负数收紧行距（带歌词的行有歌词层保底，不会被压爆）
+          // 行间距增量（px，按字号比例缩放）。-200–48：负数收紧行距，一路收到
+          // 行带最小高（带歌词的行有歌词层保底，不会被压爆）
           const n = Number(v);
-          if (Number.isFinite(n) && n >= -24 && n <= 48) meta.lineGap = n;
-          else errors.push(`行间距解析失败（应为 -24–48 的数字）：${v}`);
+          if (Number.isFinite(n) && n >= -200 && n <= 48) meta.lineGap = n;
+          else errors.push(`行间距解析失败（应为 -200–48 的数字）：${v}`);
           break;
         }
         case 'measureno': {

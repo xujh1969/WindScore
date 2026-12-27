@@ -5603,7 +5603,7 @@ export function EditorApp({ entry = 'app', androidItem, androidDark, androidPrev
                 label="行间距"
                 type="number"
                 value={score.meta.lineGap ?? 0}
-                min={-24}
+                min={-200}
                 max={48}
                 onCommit={(v) => setScore(setMeta(score, { lineGap: Number(v) }))}
               />

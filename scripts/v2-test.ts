@@ -2177,7 +2177,7 @@ console.log('\n[GB 中实用度记号 · 琶音 / 震音 / 虚小节线 / 散板
   const tight = parseDsl('@space -20\n@beat 4/4\n\n5 5 5 5 ||\n');
   check('@space -20 接受', tight.errors.length === 0 && tight.score?.meta.letterSpacing === -20, tight.errors.join(' / '));
   check('@space -21 报错', parseDsl('@space -21\n\n5 ||\n').errors.length > 0);
-  // 行间距增量（@lineGap）：-24–48，按字号比例增减行高（负数收紧行距）
+  // 行间距增量（@lineGap）：-200–48，按字号比例增减行高（负数收紧行距，压到行带最小高为止）
   check('@lineGap 解析', parseDsl('@beat 4/4\n@lineGap 12\n\n5 ||\n').score?.meta.lineGap === 12);
   check(
     '@lineGap 序列化写回',
@@ -2185,7 +2185,8 @@ console.log('\n[GB 中实用度记号 · 琶音 / 震音 / 虚小节线 / 散板
   );
   check('@lineGap 99 报错', parseDsl('@beat 4/4\n@lineGap 99\n\n5 ||\n').errors.length > 0);
   check('@lineGap 负数收紧（-24 合法）', parseDsl('@beat 4/4\n@lineGap -24\n\n5 ||\n').score?.meta.lineGap === -24);
-  check('@lineGap -25 报错', parseDsl('@beat 4/4\n@lineGap -25\n\n5 ||\n').errors.length > 0);
+  check('@lineGap 下限放开到 -200（合法）', parseDsl('@beat 4/4\n@lineGap -200\n\n5 ||\n').score?.meta.lineGap === -200);
+  check('@lineGap -201 报错', parseDsl('@beat 4/4\n@lineGap -201\n\n5 ||\n').errors.length > 0);
   check(
     '@lineGap 抬高行高',
     // lineGap 按字号比例增加（lineGap * k），用显式 @size 21 基线让差值恰为 12
@@ -2199,6 +2200,22 @@ console.log('\n[GB 中实用度记号 · 琶音 / 震音 / 虚小节线 / 散板
       layoutScore(parseDsl('@size 21\n@beat 4/4\n@lineGap -24\n\n5 5 5 5 ||\n').score!, { contentWidth: 900 }).lineHeight ===
       24,
   );
+  // @lineGap 下限 -200：-24 以下继续收紧（不再卡在 -24），压到行带最小高也不出非正尺寸
+  {
+    const twoLines = (g: number) => layoutScore(
+      parseDsl(`@size 21\n@beat 4/4\n@lineGap ${g}\n\n5 5 5 5 | 换行\n\n6 6 6 6 ||\n`).score!,
+      { contentWidth: 900 },
+    );
+    const g24 = twoLines(-24);
+    const g48 = twoLines(-48);
+    const g200 = twoLines(-200);
+    check('@lineGap -48 比 -24 更紧', g48.height < g24.height, `${g24.height} → ${g48.height}`);
+    check(
+      '@lineGap -200 行高行带仍为正',
+      g200.lineHeight > 0 && g200.lines.every((ln) => (ln.height ?? 0) > 0 && (ln.above ?? 0) >= 0) && g200.height > 0,
+      `lineHeight=${g200.lineHeight} lines=${g200.lines.map((ln) => ln.height).join(',')}`,
+    );
+  }
 
   // 属性区「去除所有换行标记」：清掉 breakAfter:'line'，「分页」保留
   {
@@ -2220,6 +2237,13 @@ console.log('\n[GB 中实用度记号 · 琶音 / 震音 / 虚小节线 / 散板
   check(
     'setMeta 接受合法字号 / 字间距',
     setMeta(metaBase, { fontSize: 28, letterSpacing: 2 }).meta.fontSize === 28,
+  );
+  // 行距下限 -200：属性面板提交的 -200 要能真正写进谱面，越界仍拒绝
+  check('setMeta 接受 -200 行距', setMeta(metaBase, { lineGap: -200 }).meta.lineGap === -200);
+  check('setMeta 拒绝 -201 行距', setMeta(metaBase, { lineGap: -201 }) === metaBase);
+  check(
+    '@lineGap -200 序列化往返',
+    serializeDsl(setMeta(metaBase, { lineGap: -200 })).includes('@lineGap -200'),
   );
 
   // 排版随字号缩放：42px = 基准 2 倍（显式 @size 21 基线，缺省已是 24）

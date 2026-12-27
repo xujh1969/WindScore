@@ -504,7 +504,9 @@ export function ExportDialog({ songName, score: fullScore, visibleLayout, visibl
             <p className="v2-exp-hint">版面采用 C「大字紧排」，按所选比例排版，字号随分辨率等比缩放。</p>
             {ratio === 'strip' ? (
             <p className="v2-exp-hint">
-              滚动横幅：忽略换行 / 分页，整份曲谱拉成一条横带随音乐从右向左移动。
+              滚动横幅：忽略换行 / 分页，整份曲谱拉成一条横带随音乐从右向左移动；
+              原谱每个换行处只留一段固定间隙，不画声部标记；倚音与本音作为一个音符匀速滚过，
+              反复 / 跳转回到前面小节时横幅跟着回滚，滚动更连贯。
               宽度 = 下方数值；高度 = 一行谱（多声部为一组）。
               与演奏视频叠加时：深色底用「滤色（Screen）」模式，浅色底用「正片叠底（Multiply）」模式。
             </p>

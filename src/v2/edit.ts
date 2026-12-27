@@ -296,7 +296,7 @@ export function setMeta(score: Score, patch: Partial<ScoreMeta>): Score {
   if (
     'lineGap' in patch &&
     next.lineGap !== undefined &&
-    (!Number.isFinite(next.lineGap) || next.lineGap < -24 || next.lineGap > 48)
+    (!Number.isFinite(next.lineGap) || next.lineGap < -200 || next.lineGap > 48)
   ) {
     return score;
   }

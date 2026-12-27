@@ -590,20 +590,41 @@ export function expandScore(score: Score, opts?: { tolerateEnsemble?: boolean })
     out.push({ id: `${last.id}·end`, kind: 'barline', style: 'final', originId: last.id });
   }
 
-  // ties / slur 的 to 指向源 id，展开后必须改指展开谱里的 id。
-  // 指向的音若不在**紧接着的下一颗**（跨反复边界），弧线已经断开 → 丢弃并提示。
+  // ties / slur 的 to 指向源 id，展开后必须改指展开谱里的 id，且只能连到**同一遍**。
+  // 两种连线语义不同：tie（延音线）只连紧接的下一颗音；slur（连音线 / 圆滑线）
+  // 本就可以跨过休止符与任意多个音符，不能要求目标是紧接下一颗——旧实现把这类
+  // 合法连音线全当「跨了反复边界」丢弃并报错（喜欢你.jps 无反复却报 92 条）。
+  // 用源下标递增扫描本遍：一旦遇到回跳（进入反复下一遍 / 跳转段）就停，
+  // 目标不在本遍才说明弧线真的断开 → 丢弃并提示。
   for (let i = 0; i < out.length; i += 1) {
     const ev = out[i];
     if (ev.kind !== 'note' || !ev.ties?.length) continue;
     const next = out.slice(i + 1).find((e) => e.kind === 'note' || e.kind === 'rest');
-    const kept = ev.ties.filter((t) => next && next.originId === t.to);
+    let slurTargets: Map<string, Event> | null = null;
+    if (ev.ties.some((t) => t.kind === 'slur')) {
+      slurTargets = new Map<string, Event>();
+      let prev = sourceIndex.get(ev.originId ?? ev.id) ?? -1;
+      for (let j = i + 1; j < out.length; j += 1) {
+        const cand = out[j];
+        if (cand.kind !== 'note' && cand.kind !== 'rest') continue;
+        const at = sourceIndex.get(cand.originId ?? cand.id) ?? -1;
+        if (at <= prev) break; // 回跳 = 下一遍 / 跳转边界，本遍到此为止
+        prev = at;
+        const key = cand.originId ?? cand.id;
+        if (cand.kind === 'note' && !slurTargets.has(key)) slurTargets.set(key, cand);
+      }
+    }
+    const kept = ev.ties.filter((t) => t.kind === 'tie'
+      ? !!next && next.kind === 'note' && next.originId === t.to
+      : !!slurTargets?.has(t.to));
     if (kept.length !== ev.ties.length) {
       const at = events.findIndex((e) => e.id === ev.originId);
       warnings.push(`第 ${at >= 0 ? measureAt(events, at) : '?'} 小节处的连线跨了反复边界，已断开`);
     }
     // 每一遍必须指向这一遍的目标，不能把第二遍连回第一遍的源 id。
-    if (kept.length > 0) ev.ties = kept.map((t) => ({ ...t, to: next!.id }));
-    else delete ev.ties;
+    if (kept.length > 0) {
+      ev.ties = kept.map((t) => ({ ...t, to: t.kind === 'tie' ? next!.id : slurTargets!.get(t.to)!.id }));
+    } else delete ev.ties;
   }
 
   // ②b 的跳转错误（如 D.S. 没有 𝄋）也要拦：结构有错就不给展开谱

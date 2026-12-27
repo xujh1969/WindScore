@@ -6,6 +6,7 @@
  *   ② 不变量：**原谱合法 ⇒ 展开谱必须合法**（这条能自动抓出展开器绝大多数 bug）
  *   ③ 计数：总 tick / 反复遍数 / 血缘映射
  */
+import { readFileSync } from 'node:fs';
 import { parseDsl, serializeDsl } from '../src/v2/dsl';
 import { expandScore } from '../src/v2/expand';
 import { buildTimeline } from '../src/v2/timeline';
@@ -360,6 +361,52 @@ console.log('\n[多声部小节未对齐 · 宽容展开]');
   ).score!;
   const badTol = expandScore(bad, { tolerateEnsemble: true });
   check('反复结构错误依旧阻断', badTol.errors.length > 0 && badTol.score === null, badTol.errors[0]);
+}
+
+console.log('\n[连线展开 · slur 可跨音符/休止符，只有真跨反复边界才断开]');
+{
+  // 喜欢你.jps 通篇没有反复记号，旧实现把「目标的下一颗不是括号终点」当成
+  // 跨反复边界，报了 92 条「连线跨了反复边界，已断开」——合法连音线被误删。
+  const noRepeat = parseDsl('@format 3\n@beat 4/4\n\n(1 0 2 3) 4 5 6 7 ||\n');
+  check('跨休止符与音符的连音线解析无错', noRepeat.errors.length === 0 && !!noRepeat.score, noRepeat.errors.join(' / '));
+  const ex0 = expandScore(noRepeat.score!);
+  const slurs0 = ex0.score?.events.filter((e) => e.kind === 'note' && e.ties?.some((t) => t.kind === 'slur')) ?? [];
+  check('无反复谱：跨音符/休止符的 slur 不报跨反复边界、不断开',
+    ex0.warnings.length === 0 && slurs0.length >= 1
+    && slurs0.every((e) => ex0.score!.events.some((t) => t.id === e.ties!.find((x) => x.kind === 'slur')!.to)),
+    `warnings=${ex0.warnings.length} slurs=${slurs0.length}`);
+
+  const repeated = parseDsl('@format 3\n@beat 4/4\n\n|: (1 2 0 3) 4 | 5 6 7 1 :||\n');
+  check('反复谱解析无错', repeated.errors.length === 0 && !!repeated.score, repeated.errors.join(' / '));
+  const ex1 = expandScore(repeated.score!);
+  const slurs1 = ex1.score?.events.filter((e) => e.kind === 'note' && e.ties?.some((t) => t.kind === 'slur')) ?? [];
+  const ends1 = slurs1.map((e) => e.ties!.find((t) => t.kind === 'slur')!.to);
+  check('反复两遍的 slur 各自指向本遍目标（第二遍不连回第一遍）',
+    ex1.warnings.length === 0 && slurs1.length >= 2
+    && new Set(ends1).size === slurs1.length
+    && ends1.some((id) => id.includes('~2'))
+    && ends1.every((id) => ex1.score!.events.some((e) => e.id === id)),
+    `warnings=${ex1.warnings.length} slurs=${slurs1.length} ends=${ends1.join(',')}`);
+
+  const cross = parseDsl('@format 3\n@beat 4/4\n\n|: 1 2 3 4 | (5 6 7 1 :| 2 3 4 5) ||\n');
+  check('真跨反复边界的 slur 测试谱解析无错', cross.errors.length === 0 && !!cross.score, cross.errors.join(' / '));
+  const ex2 = expandScore(cross.score!);
+  check('真跨反复边界的连线仍断开并提示',
+    ex2.warnings.length > 0 && ex2.warnings.every((w) => w.includes('跨了反复边界')),
+    ex2.warnings.join(' / '));
+
+  const tieCross = parseDsl('@format 3\n@beat 4/4\n\n|: 1 2 3 4 | 5 6 7 1~ :| 2 3 4 5 ||\n');
+  check('延音线测试谱解析无错', tieCross.errors.length === 0 && !!tieCross.score, tieCross.errors.join(' / '));
+  const ex3 = expandScore(tieCross.score!);
+  check('延音线只连紧接下一颗（跨反复边界仍断开）',
+    ex3.warnings.length > 0 && ex3.warnings.every((w) => w.includes('跨了反复边界')),
+    ex3.warnings.join(' / '));
+
+  // 真实曲谱回归：喜欢你.jps 无反复，展开不得报「连线跨了反复边界」
+  const song = parseDsl(readFileSync('music/喜欢你/喜欢你.jps', 'utf8'), '喜欢你.jps');
+  const exSong = expandScore(song.score!);
+  check('真实曲谱「喜欢你」展开零条跨反复连线警告', exSong.warnings.length === 0,
+    exSong.warnings.slice(0, 3).join(' / '));
 }
 
 console.log(failed === 0 ? '\nEXPAND PASS' : `\nEXPAND FAIL (${failed})`);

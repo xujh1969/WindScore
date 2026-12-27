@@ -39,7 +39,9 @@ export function LyricCell({ value, connection, label, style, register, onActivat
       skipBlur.current = false;
     });
   };
-  return <input ref={register} className="v2-lyric-cell" aria-label={`${label}${connection === 'extend' ? ' · 延唱' : connection === 'hyphen' ? ' · 连字' : ''}`} title="Ctrl+E 延唱 · Ctrl+H 连字 · Ctrl+Shift+E 取消连线" aria-invalid={invalid || undefined} style={style} value={draft} placeholder={connection === 'extend' ? '延' : ''} autoComplete="off" spellCheck={false}
+  // 延唱格不再塞「延」占位字：长歌词里几十个灰色「延」会盖住谱面、看起来像真歌词。
+  // 延唱关系由谱面延唱线与 aria-label / 工具栏按钮状态提示，空格保持干净。
+  return <input ref={register} className="v2-lyric-cell" aria-label={`${label}${connection === 'extend' ? ' · 延唱' : connection === 'hyphen' ? ' · 连字' : ''}`} title="Ctrl+E 延唱 · Ctrl+H 连字 · Ctrl+Shift+E 取消连线" aria-invalid={invalid || undefined} style={style} value={draft} autoComplete="off" spellCheck={false}
     onFocus={(e) => { e.currentTarget.select(); onActivate(); }}
     onChange={(e) => {
       const word = e.currentTarget.value;

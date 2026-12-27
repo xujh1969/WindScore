@@ -1192,7 +1192,7 @@ console.log('\n[歌词轨道 · 文字颜色与空格占位不显示]');
   const cellSrc = readFileSync(join(process.cwd(), 'src/v2/ui/LyricCell.tsx'), 'utf8');
   const paintSrc = readFileSync(join(process.cwd(), 'src/v2/paint.ts'), 'utf8');
   const lyricLinesSrc = readFileSync(join(process.cwd(), 'src/v2/lyricLines.ts'), 'utf8');
-  check('空歌词格不再显示圆点占位', cellSrc.includes("placeholder={connection === 'extend' ? '延' : ''}") && !cellSrc.includes(": '·'"), '');
+  check('空歌词格不再显示圆点/灰「延」占位', !cellSrc.includes('placeholder=') && !cellSrc.includes(": '·'"), '');
   check('简谱歌词按轨道颜色绘制', paintSrc.includes('lyricColor(verse) ?? theme.ink'), '');
   check('连字 / 延唱线跟随轨道颜色', lyricLinesSrc.includes('verseColor?.(line.verse)'), '');
 }
@@ -7842,5 +7842,36 @@ console.log('\n[音值组合 · 按拍分桶（默认开启的跨拍总时值档
   check('6/8 的 2 拍档不是大拍整数倍，仍只给连音候选',
     groupCandidates(3, P * 2, '6/8').every((c) => !!c.tuplet));
 }
+console.log('\n[歌词编辑：延唱格无灰色「延」+ 切声部保视口]');
+{
+  const cellSrc = readFileSync(join(process.cwd(), 'src/v2/ui/LyricCell.tsx'), 'utf8');
+  const editorSrc = readFileSync(join(process.cwd(), 'src/v2/ui/EditorApp.tsx'), 'utf8');
+  const canvasSrc = readFileSync(join(process.cwd(), 'src/v2/ui/ScoreCanvas.tsx'), 'utf8');
+  const cssSrc = readFileSync(join(process.cwd(), 'src/v2/ui/editor.css'), 'utf8');
+  check('LyricCell 不再用 placeholder 显示灰色「延」',
+    !cellSrc.includes("placeholder={connection === 'extend' ? '延'") && !cssSrc.includes('.v2-lyric-cell::placeholder'));
+  check('切声部不重置 cursor、不清歌词编辑位置',
+    !/setSnap\(\(s\) => \(\{ \.\.\.s, partId: id, cursor: 0/.test(editorSrc)
+    && !/partId !== activePartId \? \{ cursor: 0/.test(editorSrc)
+    && editorSrc.includes('setPreserveViewportSeq(++preserveViewportSeqRef.current)'));
+  check('ScoreCanvas 保位信号 + 歌词聚焦 preventScroll',
+    canvasSrc.includes('preserveViewportSeq') && canvasSrc.includes('pickLyricInput')
+    && canvasSrc.includes("input.focus({ preventScroll: true })")
+    && !/lyricFocusKey\.current = key;\s*input\.focus\(\);/.test(canvasSrc));
+}
+
+console.log('\n[曲库对轨：另存为 .jps]');
+{
+  const editorSrc = readFileSync(join(process.cwd(), 'src/v2/ui/EditorApp.tsx'), 'utf8');
+  const guide = readFileSync(join(process.cwd(), 'docs/user-guide.md'), 'utf8');
+  check('有独立「另存 .jps」入口（曲库来源）',
+    editorSrc.includes('const saveAsJps = useCallback') && /另存 \.jps/.test(editorSrc));
+  check('另存始终传 null 句柄，不覆盖此前打开的 .jps，也不改 fileHandle/libraryId',
+    /await saveScore\(text, suggested, null\)/.test(editorSrc)
+    && !/saveAsJps[\s\S]{0,600}setFileHandle\(/.test(editorSrc)
+    && !/saveAsJps[\s\S]{0,600}setLibraryId\(/.test(editorSrc));
+  check('帮助文档说明曲库保存与另存 .jps 的区别', guide.includes('另存 .jps'));
+}
+
 console.log(failed === 0 ? '\nV2 M0 PASS' : `\nV2 M0 FAIL (${failed})`);
 process.exit(failed === 0 ? 0 : 1);

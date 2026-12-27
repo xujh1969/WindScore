@@ -717,6 +717,9 @@ export function EditorApp({ entry = 'app', androidItem, androidDark, androidPrev
   /** 定位（跳小节 / 跳首尾）时把谱面视口一起带过去；seq 保证连按同一个键也是一次新请求 */
   const scrollRequestSeq = useRef(0);
   const [scrollRequest, setScrollRequest] = useState<ScrollRequest | null>(null);
+  /** 切换声部时保持当前视口位置（歌词编辑中切伴奏不回开头），seq 变化即一次保位切换 */
+  const preserveViewportSeqRef = useRef(0);
+  const [preserveViewportSeq, setPreserveViewportSeq] = useState(0);
   /** 打开文件时留下的诊断：局部错误不挡渲染，但红字提示必须跟着谱面保留 */
   const [openDiag, setOpenDiag] = useState<ParseResult | null>(null);
   /** 会丢内容的动作改成内联二次确认，不另开弹窗 */
@@ -1441,7 +1444,7 @@ export function EditorApp({ entry = 'app', androidItem, androidDark, androidPrev
     /**
      * 从**曲库**打开的谱（对轨页点进来的）：保存 = 直接写回曲库那一条，
      * **不再落一份 .jps**——曲库本身就是它的存放处，再存一份文件是多余动作
-     * （还要弹「另存为」）。要文件用「导出 / 打包」。
+     * （还要弹「另存为」）。要独立 .jps 用旁边的「另存 .jps」，要含伴奏则用「打包」。
      */
     if (libraryId) {
       setMsg('保存中…');
@@ -1520,6 +1523,31 @@ export function EditorApp({ entry = 'app', androidItem, androidDark, androidPrev
     // 走到这里说明这份谱不是从曲库来的：只写文件，曲库不动
     toastOk('保存成功', `${nameOf(r.path ?? '') || name}（${seg}）`);
   }, [snap, active, fileHandle, libraryId, view, draft, toastProgress, toastOk, toastFail, toastInfo]);
+
+  /**
+   * 「另存 .jps」：从曲库进来的谱，主「保存」只写回曲库这一条；
+   * 这里把当前谱面（含「简谱编辑」页签里的改动）单独存成一份独立 .jps。
+   * 句柄固定传 null：每次都走「另存为」对话框 / 下载，绝不覆盖此前打开的
+   * 某个文件，也不改 fileHandle / libraryId —— 之后「保存」仍写回曲库。
+   */
+  const saveAsJps = useCallback(async () => {
+    const text = view === 'source' ? draft : serializeDsl(snap.score);
+    if (view !== 'source' && !scoreParts(snap.score).some((p) => p.events.length)) {
+      setMsg('另存失败：当前没有谱面内容');
+      return;
+    }
+    const parsedTitle = view === 'source' ? parseDsl(draft).score?.meta.title : snap.score.meta.title;
+    const name = (parsedTitle || active || '未命名').replace(/\.jps$/i, '');
+    const suggested = `${name}.jps`;
+    setMsg('另存中…');
+    toastProgress('正在另存…', '正在写入 .jps 文件');
+    try {
+      const r = await saveScore(text, suggested, null);
+      if (!r.ok) { setMsg('另存取消'); toastInfo('另存已取消'); return; }
+      setMsg(`已另存为 ${nameOf(r.path ?? suggested)}（曲库内容不变，之后「保存」仍写回曲库）`);
+      toastOk('已另存 .jps', nameOf(r.path ?? suggested) || suggested);
+    } catch (error) { setMsg('另存失败'); toastFail('另存失败', String(error)); }
+  }, [snap, active, view, draft, toastProgress, toastOk, toastFail, toastInfo]);
 
   /**
    * 对轨界面的「打包」：当前这首 → 一个 .wspack 压缩包
@@ -3435,10 +3463,16 @@ export function EditorApp({ entry = 'app', androidItem, androidDark, androidPrev
   };
   const handlePlayPick = (pick: ScorePick): void => { setPlayPickAt(pick, true); };
   const selectPart = (id: string) => {
+    if (id !== activePartId) setPreserveViewportSeq(++preserveViewportSeqRef.current);
     setPlayPick(null);
-    setLyricSelection(null);
     setPending(null);
-    setSnap((s) => ({ ...s, partId: id, cursor: 0, anchor: null, mode: 'insert' }));
+    const target = scoreParts(documentScore).find((p) => p.id === id);
+    // 切声部不把光标归零、不退出正在进行的歌词编辑：总谱各声部按纵向位置对齐，
+    // 归零会让视口被拉回开头（用户实测歌词编辑中切伴奏猛地跳回开头的根因之一）。
+    setSnap((s) => ({ ...s, partId: id, cursor: Math.min(s.cursor, target?.events.length ?? 0), anchor: null, mode: 'insert' }));
+    setLyricSelection((prev) => prev && target && lyricTrackNames({ events: target.events, part: target }).length > prev.verse
+      ? { ...prev, partId: id, session: prev.session + 1 }
+      : null);
   };
   const changeParts = (next: Score, id?: string, liveMix = false) => {
     if (!liveMix) stopPlay();
@@ -3480,8 +3514,13 @@ export function EditorApp({ entry = 'app', androidItem, androidDark, androidPrev
     setLyricCellId(null);
     stopPlay();
     setPending(null);
-    setSnap((s) => ({ ...s, partId, anchor: null, ...(partId !== activePartId ? { cursor: 0, mode: 'insert' as const } : {}) }));
-    setLyricSelection((previous) => verse === null ? null : { partId, verse, session: (previous?.session ?? 0) + 1 });
+    if (partId !== activePartId) setPreserveViewportSeq(++preserveViewportSeqRef.current);
+    const targetLen = scoreParts(documentScore).find((p) => p.id === partId)?.events.length ?? 0;
+    setSnap((s) => ({ ...s, partId, cursor: Math.min(s.cursor, targetLen), anchor: null, ...(partId !== activePartId ? { mode: 'insert' as const } : {}) }));
+    setLyricSelection((previous) => verse === null ? null : {
+      partId, verse, session: (previous?.session ?? 0) + 1,
+      ...(partId === activePartId && previous?.partId === partId ? { startId: previous.startId } : {}),
+    });
   };
   const changeLyricLink = (id: string, link: LyricLink | null, word?: string): boolean => {
     if (lyricVerse === null) return false;
@@ -4389,6 +4428,12 @@ export function EditorApp({ entry = 'app', androidItem, androidDark, androidPrev
               <button className="v2-btn" onClick={onSave} disabled={view !== 'source' && score.events.length === 0}>
                 保存
               </button>
+              {libraryId ? <button
+                className="v2-btn"
+                title="把当前简谱另存为独立 .jps 文件（不改曲库，之后「保存」仍写回曲库）"
+                disabled={view !== 'source' && score.events.length === 0}
+                onClick={() => void saveAsJps()}
+              >另存 .jps</button> : null}
               <button
                 className="v2-btn"
                 title="导出当前曲谱为 PDF，可选择总谱或分谱"
@@ -4426,7 +4471,7 @@ export function EditorApp({ entry = 'app', androidItem, androidDark, androidPrev
                 className="v2-btn"
                 title={
                   libraryId
-                    ? `把修改写回曲库「${active}」（这份谱是从曲库打开的，不再另存 .jps）${dirty ? '；有未保存的改动' : ''}`
+                    ? `把修改写回曲库「${active}」（这份谱是从曲库打开的；要单独的 .jps 文件请用「另存 .jps」）${dirty ? '；有未保存的改动' : ''}`
                     : `把当前谱面存成 .jps（含在「简谱编辑」页签里的修改）${dirty ? '；有未保存的改动' : ''}`
                 }
                 onClick={() => void onSave()}
@@ -4434,6 +4479,12 @@ export function EditorApp({ entry = 'app', androidItem, androidDark, androidPrev
               >
                 保存{dirty ? ' •' : ''}
               </button>
+              {libraryId ? <button
+                className="v2-btn"
+                title="把当前简谱另存为独立 .jps 文件（含「简谱编辑」页签的改动；不改曲库，之后「保存」仍写回曲库）"
+                disabled={score.events.length === 0}
+                onClick={() => void saveAsJps()}
+              >另存 .jps</button> : null}
               <button
                 className="v2-btn"
                 title="导出 PDF / 图片 / 视频——配好伴奏的视频直接带伴奏音"
@@ -5350,6 +5401,7 @@ export function EditorApp({ entry = 'app', androidItem, androidDark, androidPrev
                 onLayout={rememberLayout}
                 showBreaks={mode === 'score'}
                 scrollRequest={scrollRequest}
+                preserveViewportSeq={preserveViewportSeq}
                 focusId={overEvent?.id ?? null}
                 showCaret={lyricVerse === null && snap.mode === 'insert'}
                 playStyle={playStyle}
@@ -5487,7 +5539,7 @@ export function EditorApp({ entry = 'app', androidItem, androidDark, androidPrev
             <p className="v2-hint">一次输入中文词句会逐字分到连续音符；新输入单字后按空格确认。回到已有歌词格按空格，会在该字前补一个空位，后续歌词顺延；空白格按空格跳过一音。</p>
             <p className="v2-hint">Tab / Enter / → 前进，Shift+Tab / ← 后退。音符位置不足时会提示，不会截断后续歌词。</p>
             <p className="v2-hint">退格删除选中的字；空白格或字前的光标按退格，删除前一位置（包括空位），后续歌词向前补齐。可以连续退格，也可撤销恢复。</p>
-            <p className="v2-hint">一字跨多音：选后续空格点「延唱」（Ctrl+E）；英文音节连接：选前一音节点「连字」（Ctrl+H）。「取消连线」（Ctrl+Shift+E）只清除当前标记。延唱格显示「延」，退格会删除该格；休止会打断连接。</p>
+            <p className="v2-hint">一字跨多音：选后续空格点「延唱」（Ctrl+E）；英文音节连接：选前一音节点「连字」（Ctrl+H）。「取消连线」（Ctrl+Shift+E）只清除当前标记。延唱格留空并由谱面延唱线表示，退格会删除该格；休止会打断连接。</p>
             <p className="v2-hint">输入法选字期间不会跳音。离开输入格写入歌词，点击「结束歌词输入」或按 Esc 回到写谱。</p>
           </div> : <>
           {/*

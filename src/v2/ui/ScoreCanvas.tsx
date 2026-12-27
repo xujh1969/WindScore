@@ -82,6 +82,8 @@ interface Props {
    * （连按同一个快捷键也必须重新滚，不能只靠目标去重）。
    */
   scrollRequest?: ScrollRequest | null;
+  /** 声部切换保位信号：seq 变化表示本次只是换声部，别把视口拽回光标/开头 */
+  preserveViewportSeq?: number;
   onLayout?: (layout: LayoutResult, options: LayoutOptions) => void;
   /** 播放指示方式：head = 色块+竖线；band = 高亮条；ball = 跳跃光球 */
   playStyle?: PlayStyle;
@@ -117,6 +119,27 @@ interface Props {
 
 type Playhead = { eventId: string; frac: number } | null;
 
+/** 歌词编辑切声部 / 换行时 startId 往往属于旧声部：按当前视口挑最近的歌词格，而不是 DOM 第一格 */
+function pickLyricInput(inputs: Map<string, HTMLInputElement>, wrap: HTMLElement | null, startId?: string | null): HTMLInputElement | undefined {
+  if (startId) {
+    const hit = inputs.get(startId);
+    if (hit) return hit;
+  }
+  const first = inputs.values().next().value;
+  if (!wrap || !first) return first;
+  const box = wrap.getBoundingClientRect();
+  const mid = (box.top + box.bottom) / 2;
+  let best: HTMLInputElement | undefined;
+  let bestDist = Infinity;
+  for (const input of inputs.values()) {
+    const r = input.getBoundingClientRect();
+    const cy = (r.top + r.bottom) / 2;
+    const dist = Math.abs(cy - mid) + (cy < box.top || cy > box.bottom ? box.height : 0);
+    if (dist < bestDist) { bestDist = dist; best = input; }
+  }
+  return best ?? first;
+}
+
 /**
  * Canvas 视图。
  * - 命中测试与拖选都走 layout 的 hitIndex 反查（§7.1）
@@ -141,6 +164,7 @@ export function ScoreCanvas({
   showCaret,
   showBreaks = false,
   scrollRequest = null,
+  preserveViewportSeq = 0,
   onLayout,
   pairing = false,
   onPickStart,
@@ -542,6 +566,7 @@ const cueRef = useRef<{ eventId: string; beatsLeft: number; pulse: number } | nu
   const lastCaretPoint = useRef<{ x: number; y: number } | null>(null);
   /** 最近一次按下的屏幕坐标 + 时刻：点击导致的光标跳跃，动画从点击处起步 */
   const lastPointer = useRef<{ cx: number; cy: number; at: number } | null>(null);
+  const lastPreserveViewportSeq = useRef(0);
   const caretGhostRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => () => cancelCaretScroll(), [cancelCaretScroll]);
 
@@ -564,6 +589,16 @@ const cueRef = useRef<{ eventId: string; beatsLeft: number; pulse: number } | nu
   }, [cancelCaretScroll]);
 
   useEffect(() => {
+    // 声部切换不是「移动光标」：总谱各声部按纵向位置对齐，切到伴奏声部时
+    // 视口必须留在正在编辑的那一行（用户实测歌词编辑中切伴奏猛地跳回开头）。
+    // 直接把基线迁到新声部并撤掉在途滚动，本次不滚也不播引导动画。
+    if (preserveViewportSeq !== lastPreserveViewportSeq.current) {
+      lastPreserveViewportSeq.current = preserveViewportSeq;
+      lastEditPosition.current = `${activePartId}:${cursor}:${focusId ?? ''}:${score.events.length}`;
+      lastCaretPoint.current = null;
+      cancelCaretScroll();
+      return;
+    }
     // 离开编辑态（播放 / 歌词编辑 / 切页）时清掉旧墨迹位置，回来别误播动画。
     // lastEditPosition 故意保留：光标没动就不该重新滚动 / 重播动画。
     if ((!showBreaks && !showCaret) || playing || lyricEdit) {
@@ -689,7 +724,7 @@ const cueRef = useRef<{ eventId: string; beatsLeft: number; pulse: number } | nu
       // guide=false 的中间帧（cursor 还没回灌）仍保留，等下一帧再播。
       lastPointer.current = null;
     }
-  }, [cursor, focusId, activePartId, score, showBreaks, showCaret, playing, lyricEdit, dragFrom, notation, animateCaretScroll, cancelCaretScroll]);
+  }, [cursor, focusId, activePartId, score, showBreaks, showCaret, playing, lyricEdit, dragFrom, notation, preserveViewportSeq, animateCaretScroll, cancelCaretScroll]);
 
   /**
    * 键盘定位（跳小节 / 跳首尾）：光标与起播点到位还不够，谱面视口必须跟着走。
@@ -729,10 +764,12 @@ const cueRef = useRef<{ eventId: string; beatsLeft: number; pulse: number } | nu
     if (!lyricEdit) { lyricFocusKey.current = ''; return; }
     const key = `${lyricEdit.partId}:${lyricEdit.verse}:${lyricEdit.startId ?? ''}:${lyricEdit.session}`;
     if (lyricFocusKey.current === key) return;
-    const input = (lyricEdit.startId ? lyricInputs.current.get(lyricEdit.startId) : undefined) ?? lyricInputs.current.values().next().value;
+    const input = pickLyricInput(lyricInputs.current, wrapRef.current, lyricEdit.startId);
     if (!input) return;
     lyricFocusKey.current = key;
-    input.focus(); input.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    // preventScroll：切声部 / 切歌词行时由视口位置决定聚焦哪一格，绝不让浏览器
+    // 的默认 focus / scrollIntoView 把视口猛地拖回第一格（用户实测）
+    input.focus({ preventScroll: true });
   }, [lyricEdit, lyricLayout]);
 
   // 配对态切换 → 只重绘（靶标要立刻出现 / 消失），不重排。

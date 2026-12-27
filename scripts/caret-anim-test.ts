@@ -51,6 +51,12 @@ proto.animate = function (this: Element, frames: unknown[], opts: { duration?: n
   return { cancel() {}, finished: Promise.resolve() };
 };
 proto.getAnimations = () => [];
+const scrollIntoViewCalls: Element[] = [];
+proto.scrollIntoView = function (this: Element) { scrollIntoViewCalls.push(this); };
+const focusOptions: (FocusOptions | undefined)[] = [];
+dom.window.HTMLElement.prototype.focus = function (this: HTMLElement, opts?: FocusOptions) {
+  focusOptions.push(opts);
+};
 // canvas 2D 万能桩
 const makeStub = (): unknown => new Proxy(function stub() {} as unknown as Record<string, unknown>, {
   get: (target, prop) => {
@@ -235,6 +241,60 @@ const main = async (): Promise<void> => {
     check('过渡由多帧连续上移完成', stWrites.filter((v, i, a) => i > 0 && v > a[i - 1]!).length >= 5,
       `writes=${stWrites.length}`);
   }
+
+  // 歌词编辑态切到伴奏声部：视口必须停在原地（用户实测切伴奏一下子跳回开头）。
+  // 构造两个声部、各有多行谱面与一条歌词行，先在**非第一行**进入歌词编辑，
+  // 再把 activePartId 切到 '2'、cursor 归零（上层 selectPart 的现行行为）。
+  const { LyricCell } = await import('../src/v2/ui/LyricCell');
+  const lyricBody = Array.from({ length: 40 }, () => '1 2 3 4 |').join(' ');
+  const twoPart = parseDsl(`@format 3\n@beat 4/4\n@part 1 "主唱"\n${lyricBody} ||\n歌词1: ${Array.from({ length: 40 }, (_, i) => `字${i}`).join(' ')}\n@part 2 "伴奏"\n${lyricBody} ||\n歌词1: ${Array.from({ length: 40 }, (_, i) => `伴${i}`).join(' ')}\n`).score!;
+  const { scoreParts: partsOf, partScore } = await import('../src/v2/parts');
+  const twoParts = partsOf(twoPart);
+  check('双声部测试谱解析成功', twoParts.length === 2 && twoPart.events.length > 80, `parts=${twoParts.length}`);
+  const lyricTimeline = (await import('../src/v2/timeline')).buildTimeline(twoPart);
+  const noopLyric = {
+    onActivate: () => {}, onLink: () => true, onCommit: () => true,
+    onInsertGap: () => true, onDelete: () => true, onExit: () => {},
+  };
+  let lyricLayout: ReturnType<typeof import('../src/v2/layout').layoutScore> | null = null;
+  const renderLyric = (partId: string, cursor: number, preserveViewportSeq: number, session: number, startId?: string, lyricMode = true) =>
+    root.render(React.createElement(ScoreCanvas, {
+      score: partScore(twoPart, partId),
+      activePartId: partId, dark: false, selectedIds: new Set<string>(), cursor,
+      timeline: lyricTimeline, playing: false, clock, showCaret: true, showBreaks: true,
+      preserveViewportSeq,
+      onPick: () => {}, onEnded: () => {}, onLayout: (l) => { lyricLayout = l; },
+      lyricEdit: lyricMode ? { partId, verse: 0, session, startId, ...noopLyric } : undefined,
+    }));
+  await act(() => renderLyric('1', 1, 0, 1, twoPart.events.find((e) => e.kind === 'note')?.id));
+  check('歌词态排版有多行', !!lyricLayout && lyricLayout.lines.length > 1);
+  st = 320; sl = 0; stWrites.length = 0; scrollIntoViewCalls.length = 0; focusOptions.length = 0; animCalls.length = 0;
+  await act(() => renderLyric('2', 0, 1, 2));
+  await new Promise((r) => setTimeout(r, 120));
+  check('切到伴奏歌词行后视口不回开头', st === 320, `scrollTop=${st} writes=${stWrites.join(',')}`);
+  check('切声部不调用 scrollIntoView 把视口拽走', scrollIntoViewCalls.length === 0, `calls=${scrollIntoViewCalls.length}`);
+  check('歌词格聚焦带 preventScroll', focusOptions.length > 0 && focusOptions.every((o) => o?.preventScroll === true), JSON.stringify(focusOptions.slice(0, 3)));
+  check('切声部不播光标移动动画', animCalls.length === 0, `calls=${animCalls.length}`);
+
+  // 声部页签（退出歌词态、cursor 归零）同样不能把视口拉回开头
+  st = 320; stWrites.length = 0; scrollIntoViewCalls.length = 0; animCalls.length = 0;
+  await act(() => renderLyric('2', 0, 2, 2, undefined, false));
+  await new Promise((r) => setTimeout(r, 120));
+  check('歌词态点伴奏声部页签后视口不回开头', st === 320, `scrollTop=${st} writes=${stWrites.join(',')}`);
+  check('点声部页签不播光标移动动画', animCalls.length === 0, `calls=${animCalls.length}`);
+
+  // 灰色「延」：延唱空格不再显示 placeholder 文字，只靠谱面延唱线提示
+  const cellHost = dom.window.document.createElement('div');
+  dom.window.document.body.appendChild(cellHost);
+  const cellRoot = createRoot(cellHost);
+  await act(() => cellRoot.render(React.createElement(LyricCell, {
+    value: '', connection: 'extend', label: '测试', style: {},
+    register: () => {}, onActivate: () => {}, onLink: () => true,
+    onCommit: () => true, onInsertGap: () => true, onDelete: () => true, onMove: () => {}, onExit: () => {},
+  })));
+  const cellInput = cellHost.querySelector('input');
+  check('延唱格不显示灰色「延」占位字', !!cellInput && !cellInput.getAttribute('placeholder'), String(cellInput?.getAttribute('placeholder')));
+  cellRoot.unmount();
 
   root.unmount();
   console.log(failed === 0 ? '\nCARET ANIM PASS' : `\nCARET ANIM FAIL (${failed})`);

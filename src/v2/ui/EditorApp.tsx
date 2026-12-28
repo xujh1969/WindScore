@@ -88,7 +88,7 @@ import {
   type OpenResult,
 } from '../io';
 import { loadSession, saveSession } from '../session';
-import { durationTiers, TICKS_PER_BEAT, undotTicks } from '../ticks';
+import { durationTiers, MAX_TUPLET_NOTES, TICKS_PER_BEAT, undotTicks } from '../ticks';
 import { expandScore, measureAt } from '../expand';
 import {
   audioKey,
@@ -232,7 +232,7 @@ const VIOLATION_LABEL: Record<string, string> = {
 function durLabel(ticks: number): string {
   const beats = ticks / TICKS_PER_BEAT;
   if (Number.isInteger(beats)) return `${beats} 拍`;
-  for (const den of [2, 3, 4, 5, 6, 7, 8, 12, 16]) {
+  for (let den = 2; den <= MAX_TUPLET_NOTES; den += 1) {
     const num = Math.round(beats * den);
     if (num > 0 && Math.abs(beats * den - num) < 1e-6) {
       return num === 1 ? `1/${den} 拍` : `${num}/${den} 拍`;

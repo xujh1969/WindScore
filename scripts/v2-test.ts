@@ -2572,6 +2572,114 @@ console.log('\n[GB 中实用度记号 · 琶音 / 震音 / 虚小节线 / 散板
 }
 
 {
+  // 任意 n 连音：17 连音均分 1 拍（靠山《蓝色狂想曲》开头）等除不尽的连音。
+  // 6720 不能整除 17/9/11/13…，数据仍存整数 tick（按余数尽量均分，Σ 严格守恒），
+  // 组标号给出等分语义；候选 / 应用 / 序列化 / 回读 / 排版 / 播放 / 删音全链路验证。
+  console.log('\n[任意 n 连音 · 17 连音与 1–4 拍分类]');
+  const P = TICKS_PER_BEAT;
+  const notes17 = Array.from({ length: 17 }, (_, i) => String((i % 7) + 1)).join(' ');
+  const restByBeat: Record<number, string> = { 1: '0--', 2: '0-', 3: '0', 4: '' };
+  const c17 = candidatesFor(17, P);
+  const t17 = c17.find((c) => c.tuplet === 17);
+  check('17 连音 1 拍有候选', !!t17, c17.map((c) => c.label).join(' | '));
+  check('17 连音候选不是空/NaN 且 Σ = 1 拍', !!t17 && t17.ticks.length === 17
+    && t17.ticks.every((t) => Number.isInteger(t) && t > 0)
+    && t17.ticks.reduce((a, b) => a + b, 0) === P
+    && Math.max(...t17.ticks) - Math.min(...t17.ticks) <= 1,
+    t17 ? JSON.stringify(t17.ticks) : '');
+  check('17 连音标签按分数显示 1/17 拍', (t17?.label ?? '').includes('1/17 拍') && beatLabel(P / 17).includes('1/17 拍'), t17?.label ?? '');
+  const tierLabels = (beat: string): string[] => groupTierOptions(beat).map((t) => t.label);
+  check('4/4 分类含 1/2/3/4 拍', ['1 拍', '2 拍', '3 拍', '4 拍'].every((l) => tierLabels('4/4').includes(l)), tierLabels('4/4').join(','));
+  check('3/4 不显示 4 拍', tierLabels('3/4').includes('3 拍') && !tierLabels('3/4').includes('4 拍'), tierLabels('3/4').join(','));
+  check('2/4 不显示 3/4 拍', tierLabels('2/4').includes('2 拍') && !tierLabels('2/4').includes('3 拍') && !tierLabels('2/4').includes('4 拍'), tierLabels('2/4').join(','));
+  check('选中 17 音时 4/4 的 1–4 拍档全部可用', [1, 2, 3, 4].every((b) =>
+    groupTiers(17, '4/4').some((t) => t.ticks === b * P)), groupTiers(17, '4/4').map((t) => t.label).join(','));
+
+  const tierFails: string[] = [];
+  for (const b of [1, 2, 3, 4]) {
+    const rest = restByBeat[b]!;
+    const base = parseDsl(`@format 3\n@beat 4/4\n\n${notes17}${rest ? ` ${rest}` : ''} ||\n`).score!;
+    const ids = base.events.filter((e) => e.kind === 'note').map((e) => e.id);
+    const cands = groupCandidates(17, b * P, '4/4');
+    const cand = cands.find((c) => c.tuplet === 17);
+    if (!cand) { tierFails.push(`${b}拍无连音候选`); continue; }
+    const applied = applyTierOp(base, ids, b * P, cand.ticks, cand.tuplet, cand.dots);
+    if (!applied) { tierFails.push(`${b}拍应用失败`); continue; }
+    const g = applied.groups.find((x) => x.tuplet === 17);
+    if (!g || g.totalTicks !== b * P || g.memberIds.length !== 17) tierFails.push(`${b}拍组不正确`);
+    if (g && g.memberIds.reduce((s, id) => s + (applied.events.find((e) => e.id === id) as NoteEvent).ticks, 0) !== b * P) {
+      tierFails.push(`${b}拍Σ成员≠组总时值`);
+    }
+    if (validateGroups(applied).length) tierFails.push(`${b}拍不变量:${validateGroups(applied).map((v) => v.code).join(',')}`);
+    const text = serializeDsl(applied);
+    if (!text.includes(`<17:${b} `) || text.includes('/17')) tierFails.push(`${b}拍序列化异常`);
+    const rt = parseDsl(text);
+    if (rt.errors.length || !rt.score) { tierFails.push(`${b}拍回读失败:${rt.errors.join(',')}`); continue; }
+    if (validateGroups(rt.score).length) tierFails.push(`${b}拍回读不变量:${validateGroups(rt.score).map((v) => v.code).join(',')}`);
+    if (serializeDsl(rt.score) !== text) tierFails.push(`${b}拍回写不稳定`);
+    // 排版：不出现 NaN、标号 17、减时线按跨度给（1 拍 4 条、2 拍 3 条、3 拍 3 条附点、4 拍 2 条）
+    const layout = layoutScore(applied, { contentWidth: 900 });
+    const items = layout.lines.flatMap((ln) => ln.items);
+    if (!items.every((it) => Number.isFinite(it.x) && Number.isFinite(it.w) && it.w > 0)) tierFails.push(`${b}拍排版坐标非法`);
+    if (!layout.lines.flatMap((ln) => ln.tuplets).some((t) => t.text === '17')) tierFails.push(`${b}拍未画标号 17`);
+    const levels = layout.lines.flatMap((ln) => ln.beams).map((x) => x.level);
+    const maxLevel = levels.length ? Math.max(...levels) : 0;
+    const wantLevel = b === 1 ? 4 : b === 4 ? 2 : 3;
+    if (maxLevel !== wantLevel) tierFails.push(`${b}拍减时线 ${maxLevel} ≠ ${wantLevel}`);
+    // 窄屏自动换行：不能越界、不能出现 NaN
+    const narrow = layoutScore(applied, { contentWidth: 240, fitWidth: true });
+    const narrowItems = narrow.lines.flatMap((ln) => ln.items);
+    if (!narrowItems.every((it) => Number.isFinite(it.x) && it.x >= 0 && it.x + it.w <= 241)) tierFails.push(`${b}拍窄屏越界`);
+    // 播放时序：17 个音严格等分 b 拍，末尾接休止后总长 4 拍
+    const tl = buildTimeline(applied);
+    const entries = tl.filter((e) => ids.includes(e.eventId)).sort((a, b2) => a.startTick - b2.startTick);
+    if (entries.length !== 17) tierFails.push(`${b}拍时间线条目 ${entries.length}`);
+    const step = (b * P) / 17;
+    if (!entries.every((e, i) => Math.abs(e.startTick - i * step) < 1e-6 && Math.abs((e.endTick - e.startTick) - step) < 1e-6)) {
+      tierFails.push(`${b}拍播放时序不等分`);
+    }
+    if (Math.abs(timelineTicks(tl) - 4 * P) > 1e-6) tierFails.push(`${b}拍总时长 ${timelineTicks(tl)}`);
+    const restIdx = applied.events.findIndex((e) => e.kind === 'rest');
+    if (restIdx >= 0 && Math.abs(tickAtEvent(applied, restIdx) - b * P) > 1e-6) tierFails.push(`${b}拍光标 tick 偏移`);
+  }
+  check('17 连音 1/2/3/4 拍：候选、写入、回读、排版、窄屏换行、播放时序全部正确', tierFails.length === 0, tierFails.join(' / '));
+
+  // 除不尽的其它 n：候选可写、应用后零违反、可序列化回读（不会把 n 卡在 7 或 10）
+  const otherFails: string[] = [];
+  for (const n of [9, 11, 13, 17, 23, 31]) {
+    const src = parseDsl(`@format 3\n@beat 4/4\n\n${Array.from({ length: n }, (_, i) => String((i % 7) + 1)).join(' ')} ||\n`).score!;
+    const ids = src.events.filter((e) => e.kind === 'note').map((e) => e.id);
+    const cand = candidatesFor(n, P).find((c) => c.tuplet === n);
+    if (!cand) { otherFails.push(`${n}无候选`); continue; }
+    const applied = applyTierOp(src, ids, P, cand.ticks, cand.tuplet, cand.dots);
+    if (!applied || validateGroups(applied).length) { otherFails.push(`${n}应用失败`); continue; }
+    const text = serializeDsl(applied);
+    const rt = parseDsl(text);
+    if (!text.includes(`<${n}:1 `) || rt.errors.length || !rt.score || validateGroups(rt.score).length) otherFails.push(`${n}回读失败`);
+  }
+  check('9/11/13/17/23/31 连音均可选可写可回读', otherFails.length === 0, otherFails.join(' / '));
+  {
+    // 外部调用直接给 6720/17 小数 tick 也接受：统一按组总时值余数分配成整数
+    const base = parseDsl(`@format 3\n@beat 4/4\n\n${notes17} 0-- ||\n`).score!;
+    const ids = base.events.filter((e) => e.kind === 'note').map((e) => e.id);
+    const frac = applyTierOp(base, ids, P, Array(17).fill(P / 17), 17);
+    check('applyTier 接受小数 1/17 拍输入并归一为整数余数分配',
+      !!frac && validateGroups(frac).length === 0 && serializeDsl(frac).includes('<17:1 '));
+  }
+
+  // 删音：17 连音删一个音 → 16 连音仍均分满 1 拍，不留非法散音
+  {
+    const base = parseDsl(`@format 3\n@beat 4/4\n\n${notes17} 0-- ||\n`).score!;
+    const ids = base.events.filter((e) => e.kind === 'note').map((e) => e.id);
+    const applied = applyTierOp(base, ids, P, t17!.ticks, t17!.tuplet, t17!.dots)!;
+    const after = removeEvent(applied, ids[3]!);
+    const g = after.groups.find((x) => x.tuplet === 16);
+    check('17 连音删一音变 16 连音（仍守恒 1 拍）', !!g && g.totalTicks === P && g.memberIds.length === 16, after.groups.map((x) => `${x.tuplet}:${x.totalTicks}`).join(','));
+    check('删音后零违反且可无损序列化', validateGroups(after).length === 0 && serializeDsl(after).includes('<16:1 '));
+  }
+}
+
+{
   // 档位语义（§6.2）：
   //   单选 → 档位是「这个音的时值」，可以到 3 拍（写成增时线 `5 - -`）
   //   多选 → 档位是「整个选区的总时值」。简谱里超过一拍的长音一律用增时线

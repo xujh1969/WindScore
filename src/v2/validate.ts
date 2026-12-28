@@ -10,7 +10,7 @@
  * 原则（§7.2）：只报错，绝不静默修正。
  */
 
-import { isLegalTick, LEGAL_TICKS, MAX_TUPLET_NOTES, normalizeDslDuration, TICKS_PER_BEAT } from './ticks';
+import { isLegalTick, isUniformTupletTicks, LEGAL_TICKS, MAX_TUPLET_NOTES, normalizeDslDuration, TICKS_PER_BEAT } from './ticks';
 import { isTimed, type Event, type RestEvent, type Score } from './types';
 import { groupTicks, meterAt, meterBeatOptions, validMeter } from './meter';
 import { gbNote } from './gb';
@@ -131,14 +131,15 @@ export function validateGroups(score: Score): Violation[] {
       });
     }
     // 连音成员的时值由组标号统一给出（如 <3:2 …> 成员各 2/3 拍 = 4480 tick），
-    // 不在独立时值值域内是正常的——只要求成员均匀且能整除。
+    // 不在独立时值值域内是正常的——只要求成员按组总时值均匀分配。
     // 损坏数据里的非法连音标号（0 / 负数 / 超大数）不享受豁免，避免 NaN 扩散。
     const tupletN = g.tuplet;
     const validTupletN = Number.isInteger(tupletN) && (tupletN ?? 0) >= 2
       && (tupletN ?? 0) <= MAX_TUPLET_NOTES;
+    // 可整除时成员全等；不可整除（17 连音分 1 拍）时成员按整数余数分配，
+    // 仍视为均匀连音（由组标号给出等分语义），不要求每个成员 tick 落在合法值域。
     const uniformTuplet = validTupletN && members.length === tupletN
-      && g.totalTicks % (tupletN ?? 1) === 0
-      && (members as { ticks: number }[]).every((m) => m.ticks === g.totalTicks / (tupletN ?? 1));
+      && isUniformTupletTicks(g.totalTicks, tupletN ?? 1, (members as { ticks: number }[]).map((m) => m.ticks));
     for (const m of members as { id: string; ticks: number }[]) {
       if (!uniformTuplet && !isLegalTick(m.ticks)) {
         out.push({

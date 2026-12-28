@@ -79,6 +79,48 @@ export const MAX_DIVISION = Math.max(...Object.values(TICK_DIVISIONS));
 
 const BASE_DURATIONS = [26880, 13440, 6720, 3360, 1680, 840];
 
+/**
+ * 连音均分：总时值不能整除 n（如 17 连音分 1 拍 = 6720 / 17）时，
+ * 6720 tick 的精度装不下 1/17 拍。数据里仍存整数 tick，按「前 rem 个多 1 tick」
+ * 尽量均分（Σ 严格等于 totalTicks）；播放 / 排版按组标号视为等分，
+ * 序列化与回读使用同一分配，保证无损往返。
+ */
+export function distributeTupletTicks(totalTicks: number, n: number): number[] {
+  if (!Number.isInteger(totalTicks) || totalTicks <= 0 || !Number.isInteger(n) || n < 1) return [];
+  const base = Math.floor(totalTicks / n);
+  const rem = totalTicks - base * n;
+  return Array.from({ length: n }, (_, i) => base + (i < rem ? 1 : 0));
+}
+
+/** 均分后第 index 个成员的 tick（与 distributeTupletTicks 同序） */
+export function tupletTickAt(totalTicks: number, n: number, index: number): number {
+  if (!Number.isInteger(totalTicks) || totalTicks <= 0 || !Number.isInteger(n) || n < 1) return 0;
+  const base = Math.floor(totalTicks / n);
+  const rem = totalTicks - base * n;
+  return base + (index < rem ? 1 : 0);
+}
+
+/** 成员 tick 是否构成 totalTicks 的 n 等分（可整除时全等，不可整除时等于 distributeTupletTicks） */
+export function isUniformTupletTicks(totalTicks: number, n: number, ticks: number[]): boolean {
+  if (!Number.isInteger(totalTicks) || totalTicks <= 0 || !Number.isInteger(n) || n < 2 || ticks.length !== n) return false;
+  for (let i = 0; i < n; i += 1) {
+    if (ticks[i] !== tupletTickAt(totalTicks, n, i)) return false;
+  }
+  return true;
+}
+
+/** 最近的合法 tick：解散非同余连音组时兜底，避免留下没有记谱写法的成员 tick */
+export function nearestLegalTick(t: number): number {
+  if (!Number.isFinite(t)) return TICKS_PER_BEAT;
+  let best = LEGAL_TICKS[0]!;
+  let diff = Math.abs(best - t);
+  for (const x of LEGAL_TICKS) {
+    const d = Math.abs(x - t);
+    if (d < diff) { best = x; diff = d; }
+  }
+  return best;
+}
+
 /** 附点时值：dot=1 → ×1.5，dot=2 → ×1.75（6720 精度下全是整数，无取整误差） */
 export function withDots(base: number, dots: 0 | 1 | 2): number {
   if (dots === 0) return base;
@@ -229,5 +271,17 @@ export function tupletBeamCount(totalTicks: number, n: number): number {
   if (!Number.isFinite(totalTicks) || !Number.isFinite(n) || n <= 1 || totalTicks <= 0) return 0;
   const replaced = 2 ** Math.floor(Math.log2(Math.min(n, MAX_TUPLET_NOTES)));
   if (!Number.isFinite(replaced) || replaced < 1) return 0;
-  return beamCount(Math.floor(totalTicks / replaced));
+  const nominal = totalTicks / replaced;
+  // 跨度不是整拍（如 3 拍 17 连音：3 拍替 16 个音 = 每音 3/16 拍 = 附点三十二分）
+  // 时，名义时值带附点；按「基准 ÷ 2^线 × 附点系数」反推线数，不能直接 floor。
+  for (let beams = 0; beams <= 6; beams += 1) {
+    const unit = TICKS_PER_BEAT / 2 ** beams;
+    for (const factor of [1, 1.5, 1.75]) {
+      if (Math.abs(unit * factor - nominal) < 0.5) {
+        // 常规时值超过一拍（如跨 3/4 拍）没有减时线
+        return unit * factor >= TICKS_PER_BEAT ? 0 : beams;
+      }
+    }
+  }
+  return beamCount(Math.floor(nominal));
 }

@@ -44,6 +44,19 @@ var MAX_TUPLET_NOTES = 32;
 var MAX_TUPLET_SPAN_BEATS = 8;
 var MAX_DIVISION = Math.max(...Object.values(TICK_DIVISIONS));
 var BASE_DURATIONS = [26880, 13440, 6720, 3360, 1680, 840];
+function tupletTickAt(totalTicks, n, index) {
+  if (!Number.isInteger(totalTicks) || totalTicks <= 0 || !Number.isInteger(n) || n < 1) return 0;
+  const base = Math.floor(totalTicks / n);
+  const rem = totalTicks - base * n;
+  return base + (index < rem ? 1 : 0);
+}
+function isUniformTupletTicks(totalTicks, n, ticks) {
+  if (!Number.isInteger(totalTicks) || totalTicks <= 0 || !Number.isInteger(n) || n < 2 || ticks.length !== n) return false;
+  for (let i = 0; i < n; i += 1) {
+    if (ticks[i] !== tupletTickAt(totalTicks, n, i)) return false;
+  }
+  return true;
+}
 function withDots(base, dots) {
   if (dots === 0) return base;
   return Math.round(base * (dots === 1 ? 1.5 : 1.75));
@@ -99,7 +112,16 @@ function tupletBeamCount(totalTicks, n) {
   if (!Number.isFinite(totalTicks) || !Number.isFinite(n) || n <= 1 || totalTicks <= 0) return 0;
   const replaced = 2 ** Math.floor(Math.log2(Math.min(n, MAX_TUPLET_NOTES)));
   if (!Number.isFinite(replaced) || replaced < 1) return 0;
-  return beamCount(Math.floor(totalTicks / replaced));
+  const nominal = totalTicks / replaced;
+  for (let beams = 0; beams <= 6; beams += 1) {
+    const unit = TICKS_PER_BEAT / 2 ** beams;
+    for (const factor of [1, 1.5, 1.75]) {
+      if (Math.abs(unit * factor - nominal) < 0.5) {
+        return unit * factor >= TICKS_PER_BEAT ? 0 : beams;
+      }
+    }
+  }
+  return beamCount(Math.floor(nominal));
 }
 
 // src/v2/parts.ts
@@ -1087,8 +1109,9 @@ function parseSingle(text2, modern = false) {
     let ticks = withDots(base, dotCount) + dashes.length * TICKS_PER_BEAT;
     const span = spanTuplet;
     if (span) {
-      if (dots === "" && !div && dashes === "") ticks = span.memberTicks;
+      if (dots === "" && !div && dashes === "") ticks = tupletTickAt(span.spanTicks, span.n, span.used);
       else span.explicit = true;
+      span.used += 1;
     }
     const isX = digit === "X" || digit === "x";
     const degree = isX ? 0 : Number(digit);
@@ -1226,9 +1249,9 @@ function parseSingle(text2, modern = false) {
       const tupletN = currentGroup.tuplet;
       const span = spanTuplet && tupletN ? spanTuplet : null;
       if (span && span.explicit && tupletN) {
-        errors.push(`\u8DE8\u62CD\u8FDE\u97F3 <${tupletN}:${Math.round(span.memberTicks * tupletN / TICKS_PER_BEAT)}> \u7684\u6210\u5458\u8981\u7701\u5199\u65F6\u503C\uFF0C\u4E0D\u80FD\u5E26\u9664\u6CD5/\u9644\u70B9/\u589E\u65F6\u7EBF`);
+        errors.push(`\u8DE8\u62CD\u8FDE\u97F3 <${tupletN}:${span.spanBeats}> \u7684\u6210\u5458\u8981\u7701\u5199\u65F6\u503C\uFF0C\u4E0D\u80FD\u5E26\u9664\u6CD5/\u9644\u70B9/\u589E\u65F6\u7EBF`);
       }
-      const maxTicks = span && tupletN ? span.memberTicks * tupletN : !tupletN ? groupTicks(currentBeat) : TICKS_PER_BEAT;
+      const maxTicks = span && tupletN ? span.spanTicks : !tupletN ? groupTicks(currentBeat) : TICKS_PER_BEAT;
       if (sum > maxTicks) errors.push(`\u62CD\u7EC4\u65F6\u503C\u8D85\u8FC7 ${maxTicks / TICKS_PER_BEAT} \u62CD\uFF1B${currentGroup.tuplet ?? ""} \u8FDE\u97F3\u7701\u5199\u5FC5\u987B\u662F <${currentGroup.tuplet ?? 3}: 1 2 3>\uFF0C\u5176\u4ED6\u60C5\u51B5\u8BF7\u660E\u786E\u6BCF\u97F3\u65F6\u503C`);
       if (currentGroup.tuplet && currentGroup.memberIds.length !== currentGroup.tuplet) errors.push(`${currentGroup.tuplet} \u8FDE\u97F3\u9700\u8981 ${currentGroup.tuplet} \u4E2A\u6210\u5458`);
     }
@@ -1361,11 +1384,10 @@ function parseSingle(text2, modern = false) {
             if (tupletTok[2] !== void 0) {
               const spanBeats = Number(tupletTok[2]);
               const spanTicks = spanBeats * TICKS_PER_BEAT;
-              const memberTicks = spanTicks / n;
-              if (!Number.isFinite(spanBeats) || spanBeats < 1 || spanBeats > MAX_TUPLET_SPAN_BEATS || !Number.isInteger(spanTicks) || !Number.isInteger(memberTicks) || memberTicks < 1) {
+              if (!Number.isFinite(spanBeats) || spanBeats < 1 || spanBeats > MAX_TUPLET_SPAN_BEATS || !Number.isInteger(spanTicks) || spanTicks < n) {
                 errors.push(`\u8FDE\u97F3\u6807\u53F7\u65E0\u6548\uFF1A<${raw}>`);
               } else {
-                spanTuplet = { n, memberTicks, explicit: false };
+                spanTuplet = { n, spanTicks, spanBeats, used: 0, explicit: false };
               }
             }
           }
@@ -1860,7 +1882,7 @@ function serializeSingle(score2) {
         let spanBeats = 0;
         const tupletN = g.tuplet;
         const total = g.totalTicks;
-        const uniform = !!tupletN && tupletN >= 2 && Number.isFinite(total) && total > 0 && Number.isInteger(total / tupletN) && members.every((m) => m.ticks === total / tupletN);
+        const uniform = !!tupletN && tupletN >= 2 && Number.isFinite(total) && total > 0 && isUniformTupletTicks(total, tupletN, members.map((m) => m.ticks));
         if (score2.format === 3 && tupletN && tupletN >= 2 && tupletN <= MAX_TUPLET_NOTES && members.length === tupletN && uniform && total <= MAX_TUPLET_SPAN_BEATS * TICKS_PER_BEAT) {
           const s = total / TICKS_PER_BEAT;
           const spanText = Number(s.toFixed(6));
@@ -3687,7 +3709,7 @@ function validateGroups(score2) {
     }
     const tupletN = g.tuplet;
     const validTupletN = Number.isInteger(tupletN) && (tupletN ?? 0) >= 2 && (tupletN ?? 0) <= MAX_TUPLET_NOTES;
-    const uniformTuplet = validTupletN && members.length === tupletN && g.totalTicks % (tupletN ?? 1) === 0 && members.every((m) => m.ticks === g.totalTicks / (tupletN ?? 1));
+    const uniformTuplet = validTupletN && members.length === tupletN && isUniformTupletTicks(g.totalTicks, tupletN ?? 1, members.map((m) => m.ticks));
     for (const m of members) {
       if (!uniformTuplet && !isLegalTick(m.ticks)) {
         out.push({

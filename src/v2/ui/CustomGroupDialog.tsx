@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { MAX_TUPLET_NOTES, MAX_TUPLET_SPAN_BEATS, TICKS_PER_BEAT } from '../ticks';
+import { distributeTupletTicks, MAX_TUPLET_NOTES, MAX_TUPLET_SPAN_BEATS, TICKS_PER_BEAT } from '../ticks';
 import { beatLabel, decodeDuration, groupCandidates, MAX_BEAMS } from '../edit';
 import { ExpClose, useEscapeClose } from './ExpClose';
 
@@ -62,17 +62,18 @@ export function CustomGroupDialog({ totalTicks, beat, members, initialTicks, ini
   const capped = Math.min(n, MAX_TUPLET_NOTES);
   const shownMembers = oversized ? members.slice(0, capped) : members;
   const totalOk = Number.isFinite(totalTicks) && totalTicks > 0 && Number.isInteger(totalTicks);
-  // 连音均分：成员数≥2、跨度在 [1, 上限] 拍（允许 <2:1.5 …> 这类附点分拍）、
-  // 总 tick 能被 n 整除，且均分值本身不可书写（可书写的是自然划分，不该标连音）
+  // 连音均分：成员数≥2、跨度在 [1, 上限] 拍（允许 <2:1.5 …> 这类附点分拍），
+  // 且均分值本身不可书写（可书写的是自然划分，不该标连音）。
+  // 总 tick 不能整除 n（17 连音分 1 拍）也合法：成员存整数余数分配，组标号给出等分。
   const tupletAvailable = useMemo(() => {
     if (!Number.isInteger(n) || n < 2 || n > MAX_TUPLET_NOTES || !totalOk) return false;
     const spanBeats = totalTicks / TICKS_PER_BEAT;
     if (spanBeats < 1 || spanBeats > MAX_TUPLET_SPAN_BEATS) return false;
     const each = totalTicks / n;
-    return Number.isInteger(each) && each > 0 && !decodeDuration(each);
+    return Number.isFinite(each) && each > 0 && !decodeDuration(each);
   }, [n, totalTicks, totalOk]);
   const tupletEach = useMemo(
-    () => (n > 0 && totalOk ? Math.round(totalTicks / n) : 0),
+    () => (n > 0 && totalOk ? totalTicks / n : 0),
     [totalTicks, n],
   );
 
@@ -122,7 +123,7 @@ export function CustomGroupDialog({ totalTicks, beat, members, initialTicks, ini
   const apply = (): void => {
     if (!canApply) return;
     if (locked) {
-      onApply(Array(capped).fill(tupletEach), capped, Array(capped).fill(0));
+      onApply(distributeTupletTicks(totalTicks, capped), capped, Array(capped).fill(0));
       return;
     }
     onApply(ticks, undefined, states.map((s) => s.dots));

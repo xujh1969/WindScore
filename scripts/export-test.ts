@@ -82,6 +82,24 @@ console.log('[导出 · 谱面切页]');
   check('字号越大页数越多', big >= small, `${small} → ${big}`);
 }
 
+console.log('[导出 · 17 连音密集小节分页]');
+{
+  const notes17 = Array.from({ length: 17 }, (_, i) => String((i % 7) + 1)).join(' ');
+  const measures = Array.from({ length: 8 }, () => `<17:1 ${notes17}> 0--`).join(' | ');
+  const score = parseDsl(`@format 3\n@beat 4/4\n\n${measures} ||\n`).score!;
+  const geo = a4Geometry(false, 150, 1.55);
+  const { layout, plans } = planExport(score, geo, true);
+  check('17 连音密集小节排出多行且标号齐全', layout.lines.length > 1
+    && layout.lines.flatMap((ln) => ln.tuplets).filter((t) => t.text === '17').length === 8,
+    `${layout.lines.length} 行 / ${layout.lines.flatMap((ln) => ln.tuplets).length} 标号`);
+  const items = layout.lines.flatMap((ln) => ln.items);
+  check('分页排版坐标均为有限值', items.every((it) => Number.isFinite(it.x) && Number.isFinite(it.w) && it.w > 0));
+  const covered = plans.flatMap((p) => Array.from({ length: p.to - p.from }, (_, i) => p.from + i));
+  check('分页覆盖所有行且不重复', covered.length === layout.lines.length && covered.every((v, i) => v === i),
+    `${covered.length} / ${layout.lines.length}`);
+  check('每页首行落在版心内', plans.every((p) => Number.isFinite(p.offset)));
+}
+
 console.log('[导出 · 视频比例]');
 {
   // 九档比例：竖屏短边=宽，横屏短边=高，方形两边相等（短边 1080）

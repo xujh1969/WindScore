@@ -23,12 +23,14 @@
 import {
   decodeDslDuration,
   DIVISION_TICKS,
+  isUniformTupletTicks,
   MAX_DIVISION,
   MAX_TUPLET_NOTES,
   MAX_TUPLET_SPAN_BEATS,
   normalizeDslDuration,
   TICK_DIVISIONS,
   TICKS_PER_BEAT,
+  tupletTickAt,
   withDots,
 } from './ticks';
 import { normalizeKey } from './timeline';
@@ -606,11 +608,12 @@ function parseSingle(text: string, modern = false): ParseResult {
   let slurSeq = 0;
   let currentGroup: BeatGroup | null = null;
   /**
-   * 跨拍连音（<3:2 5 6 7> = 3 个四分音均分 2 拍）：冒号后写占几拍，
-   * 组内省写成员统一取 memberTicks；带 /n、附点或增时线的成员按显式
-   * 时值处理，组收尾时报错（GB/T 46845—2025 §6.3.12 连音均分原时值）。
+   * 跨拍 / 大连音（<3:2 5 6 7>、<17:1 …>）：冒号后写占几拍，组内省写成员
+   * 按 totalTicks / n 均分（除不尽时按整数余数分配，如 17 连音分 1 拍）；
+   * 带 /n、附点或增时线的成员按显式时值处理，组收尾时报错
+   * （GB/T 46845—2025 §6.3.12 连音均分原时值）。
    */
-  let spanTuplet: { n: number; memberTicks: number; explicit: boolean } | null = null;
+  let spanTuplet: { n: number; spanTicks: number; spanBeats: number; used: number; explicit: boolean } | null = null;
   /** 经函数取值，避免 TS 把 currentGroup 收窄成 null（赋值发生在闭包里） */
   const topGroup = (): BeatGroup | null => currentGroup;
 
@@ -643,11 +646,12 @@ function parseSingle(text: string, modern = false): ParseResult {
     }
     const dotCount = dots.length as 0 | 1 | 2;
     let ticks = withDots(base, dotCount) + dashes.length * TICKS_PER_BEAT;
-    // 跨拍连音的省写成员：时值由组标号统一给出（如 <3:2 …> 成员各 2/3 拍）
+    // 跨拍 / 大连音的省写成员：时值由组标号统一给出（如 <3:2 …> 成员各 2/3 拍）
     const span = spanTuplet;
     if (span) {
-      if (dots === '' && !div && dashes === '') ticks = span.memberTicks;
+      if (dots === '' && !div && dashes === '') ticks = tupletTickAt(span.spanTicks, span.n, span.used);
       else span.explicit = true;
+      span.used += 1;
     }
     // X/x = 无音高音符：没有音级数值，走休止符的时值语法
     const isX = digit === 'X' || digit === 'x';
@@ -807,10 +811,10 @@ function parseSingle(text: string, modern = false): ParseResult {
       const tupletN = currentGroup.tuplet;
       const span = spanTuplet && tupletN ? spanTuplet : null;
       if (span && span.explicit && tupletN) {
-        errors.push(`跨拍连音 <${tupletN}:${Math.round((span.memberTicks * tupletN) / TICKS_PER_BEAT)}> 的成员要省写时值，不能带除法/附点/增时线`);
+        errors.push(`跨拍连音 <${tupletN}:${span.spanBeats}> 的成员要省写时值，不能带除法/附点/增时线`);
       }
       const maxTicks = span && tupletN
-        ? span.memberTicks * tupletN
+        ? span.spanTicks
         : !tupletN ? groupTicks(currentBeat) : TICKS_PER_BEAT;
       if (sum > maxTicks) errors.push(`拍组时值超过 ${maxTicks / TICKS_PER_BEAT} 拍；${currentGroup.tuplet ?? ''} 连音省写必须是 <${currentGroup.tuplet ?? 3}: 1 2 3>，其他情况请明确每音时值`);
       if (currentGroup.tuplet && currentGroup.memberIds.length !== currentGroup.tuplet) errors.push(`${currentGroup.tuplet} 连音需要 ${currentGroup.tuplet} 个成员`);
@@ -1019,16 +1023,14 @@ function parseSingle(text: string, modern = false): ParseResult {
             if (tupletTok[2] !== undefined) {
               const spanBeats = Number(tupletTok[2]);
               const spanTicks = spanBeats * TICKS_PER_BEAT;
-              const memberTicks = spanTicks / n;
-              // 损坏谱面里的极端拍数 / 不能整除的跨度，一律报错而不是造出
-              // Σ成员 ≠ 组总时值（I1）或者直接 NaN tick 的组
+              // 损坏谱面里的极端拍数 / 不能构成整 tick 的跨度一律报错；
+              // 总时值不能整除 n（如 17 连音分 1 拍）合法，按整数余数分配成员 tick。
               if (!Number.isFinite(spanBeats) || spanBeats < 1
                 || spanBeats > MAX_TUPLET_SPAN_BEATS
-                || !Number.isInteger(spanTicks) || !Number.isInteger(memberTicks)
-                || memberTicks < 1) {
+                || !Number.isInteger(spanTicks) || spanTicks < n) {
                 errors.push(`连音标号无效：<${raw}>`);
               } else {
-                spanTuplet = { n, memberTicks, explicit: false };
+                spanTuplet = { n, spanTicks, spanBeats, used: 0, explicit: false };
               }
             }
           }
@@ -1646,8 +1648,7 @@ function serializeSingle(score: Score): string {
         const tupletN = g.tuplet;
         const total = g.totalTicks;
         const uniform = !!tupletN && tupletN >= 2 && Number.isFinite(total) && total > 0
-          && Number.isInteger(total / tupletN)
-          && members.every((m) => m.ticks === total / tupletN);
+          && isUniformTupletTicks(total, tupletN, members.map((m) => m.ticks));
         // 跨拍 / 附点分拍连音统一写成 <n:拍数 …>（成员省写，时值由组标号给出）。
         // 只有「1 拍跨度且 n 在 /n 记号上限内」才保留传统 <n: …> 形式，旧谱输出不变；
         // n > /8 的 1 拍连音、1.5 拍的二连音等没有独立 /n 写法，必须走省写形式。

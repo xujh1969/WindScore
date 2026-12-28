@@ -264,7 +264,7 @@ interface Props {
    * ok 由编辑器按当前选中音数算好（跨拍档按单位拍自动拆成多组，或放连音）。
    */
   groupTargets: { label: string; ticks: number; ok: boolean }[];
-  /** 当前选中的音符数：决定音值组合哪几档可用（2–8 个音） */
+  /** 当前选中的音符数：决定音值组合哪几档可用（任意 n 连音，2–32 个音） */
   selectedCount: number;
   /** 音值组合候选（点了目标拍数后出现；null = 没有进行中的组合） */
   pending: PadPending | null;

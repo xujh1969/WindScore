@@ -12,9 +12,11 @@ import { normalizeKey } from './timeline';
 import { beatsPerMeasure, groupTicks, groupTierBeats, meterAt, validMeter } from './meter';
 import {
   decodeDslDuration,
+  distributeTupletTicks,
   isLegalTick,
   MAX_TUPLET_NOTES,
   MAX_TUPLET_SPAN_BEATS,
+  nearestLegalTick,
   normalizeDslDuration,
   retickDots,
   TICKS_PER_BEAT,
@@ -1499,7 +1501,7 @@ export function removeEvent(score: Score, id: string): Score {
   const target = score.events.find((e) => e.id === id);
   if (!target) return score;
 
-  const events = score.events.filter((e) => e.id !== id).map((e) => {
+  let events = score.events.filter((e) => e.id !== id).map((e) => {
     if (e.kind !== 'note' || e.hairpinTo !== id) return e;
     const { hairpinTo: _to, hairpin: _kind, ...rest } = e;
     return rest;
@@ -1511,6 +1513,18 @@ export function removeEvent(score: Score, id: string): Score {
     const g = score.groups.find((x) => x.id === gid);
     if (g) {
       const memberIds = g.memberIds.filter((m) => m !== id);
+      // 连音组删音：剩余成员数即新的连音数，按组总时值继续均分（17 连音删成 16 连音），
+      // 不能保留旧标号造成成员数 ≠ 连音数，也不能把余数 tick 留作散音。
+      if (g.tuplet && memberIds.length >= 2 && memberIds.length <= MAX_TUPLET_NOTES) {
+        const parts = distributeTupletTicks(g.totalTicks, memberIds.length);
+        const byId: Record<string, number> = {};
+        memberIds.forEach((m, i) => (byId[m] = parts[i]!));
+        return normalizeMultibarRests({
+          ...score,
+          events: events.map((e) => (e.id in byId ? { ...e, ticks: byId[e.id]!, dot: 0 } : e)),
+          groups: groups.map((x) => (x.id === gid ? { ...x, memberIds, tuplet: memberIds.length } : x)),
+        });
+      }
       const parts = memberIds.length >= 2 ? distribute(g.totalTicks, memberIds.length) : [];
       // 重均分必须**全员合法 tick**：1½ 拍组（9/8 的 10080）删成 5 音会均分出
       // 2016（=10080/5）——不在合法时值表里、也没有记谱写法，序列化直接抛
@@ -1537,6 +1551,12 @@ export function removeEvent(score: Score, id: string): Score {
       }
       // 剩不到 2 个成员，或重均分产不出合法时值 → 解散组
       groups = groups.filter((x) => x.id !== gid);
+      const left = new Set(memberIds);
+      events = events.map((e): Event =>
+        left.has(e.id) && (e.kind === 'note' || e.kind === 'rest') && !isLegalTick(e.ticks)
+          ? { ...e, ticks: nearestLegalTick(e.ticks), dot: 0 }
+          : e,
+      );
     }
   }
 
@@ -1566,7 +1586,7 @@ export function beatLabel(t: number): string {
   if (Number.isInteger(beats)) return `${beats} 拍`;
   // 1/4 拍、1/3 拍（三连音）、3/4 拍（附点八分）都要说成人话。
   // 只试 2 的幂会漏掉 1/3，只试 1/2 会把 1/4 显示成「0.25 拍」。
-  for (const den of [2, 3, 4, 5, 6, 7, 8, 12, 16]) {
+  for (let den = 2; den <= MAX_TUPLET_NOTES; den += 1) {
     const num = Math.round(beats * den);
     if (num > 0 && Math.abs(beats * den - num) < 1e-6) {
       return num === 1 ? `1/${den} 拍` : `${num}/${den} 拍`;
@@ -1594,7 +1614,7 @@ export function candidatesFor(n: number, totalTicks: number): TierCandidate[] {
   const even = totalTicks / n;
   /** 每个音的 tick 都必须是合法粒度，否则写回去就是 I4 违反（如 3 tick）；
    *  连音候选豁免——成员时值由组标号统一给出（如 <3:2 …> 各 2/3 拍），
-   *  不在独立时值值域内是正常的，只要求是正整数 */
+   *  不在独立时值值域内是正常的，只要求是正整数（非整除时按整数余数尽量均分） */
   const legal = (c: TierCandidate): boolean => c.ticks.every((x) => (c.tuplet ? Number.isInteger(x) && x > 0 : isLegalTick(x)));
   const same = (a: TierCandidate, b: TierCandidate): boolean =>
     a.tuplet === b.tuplet &&
@@ -1676,18 +1696,26 @@ export function candidatesFor(n: number, totalTicks: number): TierCandidate[] {
   // 连音组的跨度写成 <n:拍数 …> 里的「拍数」：整数拍（<3:2 …>）与半拍网格上的
   // 非整数拍（<7:1.5 …>）都能写回，只要总 tick 是整数、能被 n 整除、跨度不超上限；
   // 1 拍跨度且 n ≤ /8 记号上限时序列化仍走传统 <n: …> 形式，保持旧谱输出不变。
+  const spanBeats = totalTicks / TICKS_PER_BEAT;
+  const spanOk = n >= 2 && spanBeats >= 1 && spanBeats <= MAX_TUPLET_SPAN_BEATS;
   if (Number.isInteger(even) && even > 0) {
     const plain = decodeDuration(even);
-    const spanBeats = totalTicks / TICKS_PER_BEAT;
-    const spanOk = n >= 2 && spanBeats >= 1 && spanBeats <= MAX_TUPLET_SPAN_BEATS;
     if (plain) {
       push(out, { label: `均分，每音 ${beatLabel(even)}`, ticks: Array(n).fill(even) });
     } else if (spanOk) {
       push(out, { label: `${n} 连音（每音 ${beatLabel(even)}，标号 ${n}）`, ticks: Array(n).fill(even), tuplet: n });
     }
-    // 都不行（如 ½ 拍 ÷ 5 写不了常规值、跨度又不到 1 拍）就不给这档，
-    // 面板里该档位自然禁用——不能塞一个画不出来也写不回的候选
+  } else if (spanOk) {
+    // 总时值除不尽 n（17 连音分 1 拍 = 6720 / 17）：成员 tick 存整数余数分配，
+    // 组上挂 n 连音标号，播放 / 排版按组标号视为等分，序列化走 <n:拍数 …> 省写。
+    push(out, {
+      label: `${n} 连音（每音 ${beatLabel(even)}，标号 ${n}）`,
+      ticks: distributeTupletTicks(totalTicks, n),
+      tuplet: n,
+    });
   }
+  // 都不行（如 ½ 拍 ÷ 5 写不了常规值、跨度又不到 1 拍）就不给这档，
+  // 面板里该档位自然禁用——不能塞一个画不出来也写不回的候选
   return out.filter(legal);
 }
 
@@ -1956,7 +1984,9 @@ export function applyTier(
   // 写进谱面（写进去会在序列化、排版、五线谱换算处连环炸）
   if (!Number.isFinite(totalTicks) || totalTicks <= 0 || !Number.isInteger(totalTicks)) return null;
   if (ids.length === 0 || ids.length > MAX_TUPLET_NOTES) return null;
-  if (ticks && ticks.some((t) => !Number.isFinite(t) || t <= 0 || !Number.isInteger(t))) return null;
+  // 连音成员允许小数 tick 输入（如 6720/17）：随后统一按组总时值余数分配成整数；
+  // 非连音划分仍必须是整数合法时值。
+  if (ticks && ticks.some((t) => !Number.isFinite(t) || t <= 0 || (tuplet === undefined && !Number.isInteger(t)))) return null;
   if (tuplet !== undefined
     && (!Number.isInteger(tuplet) || tuplet < 2 || tuplet > MAX_TUPLET_NOTES || tuplet !== ids.length)) return null;
 
@@ -1973,7 +2003,10 @@ export function applyTier(
   if (members.some((m) => m.kind !== 'note' && m.kind !== 'rest')) return null;
 
   // 划分：显式给出则用之，否则均分
-  const parts = ticks && ticks.length === members.length ? ticks : distribute(totalTicks, members.length);
+  let parts = ticks && ticks.length === members.length ? ticks : distribute(totalTicks, members.length);
+  // 连音组一律按总时值均分：不可整除的 n（17 连音分 1 拍）用整数余数分配，
+  // 与 candidatesFor / DSL 解析共用同一口径，Σ 严格等于组总时值。
+  if (tuplet !== undefined) parts = distributeTupletTicks(totalTicks, members.length);
   const sum = parts.reduce((a, b) => a + b, 0);
   // 受选区影响的已有组：组里含**任一**选中音就算。只按首成员的组改写的话，
   // 跨组选区（框住 A 组尾 + B 组头）会让 B 组原样留着这些成员——一个音同时
@@ -2052,6 +2085,11 @@ export function applyTier(
       // 序列化 / 校验口径错乱）
       if (freed.has(e.id)) {
         const { groupId: _g, ...rest } = e as Event & { groupId?: string };
+        // 解散不可整除的连音组时，落选成员的整数余数 tick 可能没有独立写法
+        //（如 17 连音成员 395/396 tick）；退回最近合法时值，避免序列化抛错。
+        if ((e.kind === 'note' || e.kind === 'rest') && !isLegalTick(e.ticks)) {
+          return { ...rest, ticks: nearestLegalTick(e.ticks), dot: 0 } as Event;
+        }
         return rest as Event;
       }
       return e;
@@ -2278,6 +2316,11 @@ export function ungroup(score: Score, groupId: string): Score {
       if ((e as { groupId?: string }).groupId !== groupId) return e;
       const copy = { ...e } as Event & { groupId?: string };
       delete copy.groupId;
+      // 不可整除连音组的成员 tick 可能没有独立写法：解散退化为普通音时换回最近合法时值
+      if ((copy.kind === 'note' || copy.kind === 'rest') && !isLegalTick(copy.ticks)) {
+        copy.ticks = nearestLegalTick(copy.ticks);
+        copy.dot = 0;
+      }
       return copy;
     }),
   };
@@ -2394,6 +2437,8 @@ export function healDurations(score: Score): Score {
 export function setDot(score: Score, id: string, dots: 0 | 1 | 2): Score {
   const ev = score.events.find((e) => e.id === id);
   if (!ev || (ev.kind !== 'note' && ev.kind !== 'rest')) return score;
+  // 不可整除连音组成员（395/396 tick 等）没有独立附点写法，直接拒绝而不写坏谱面
+  if (!isLegalTick(ev.ticks)) return score;
   const prev = ev.dot ?? 0;
   // 基准时值：带点的按点数还原；不带点的先归一到「加点前基准」
   const canonical =

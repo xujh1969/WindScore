@@ -40,7 +40,23 @@ var TICK_DIVISIONS = {
   960: 7,
   840: 8
 };
+var MAX_TUPLET_NOTES = 32;
+var MAX_TUPLET_SPAN_BEATS = 8;
+var MAX_DIVISION = Math.max(...Object.values(TICK_DIVISIONS));
 var BASE_DURATIONS = [26880, 13440, 6720, 3360, 1680, 840];
+function tupletTickAt(totalTicks, n, index) {
+  if (!Number.isInteger(totalTicks) || totalTicks <= 0 || !Number.isInteger(n) || n < 1) return 0;
+  const base = Math.floor(totalTicks / n);
+  const rem = totalTicks - base * n;
+  return base + (index < rem ? 1 : 0);
+}
+function isUniformTupletTicks(totalTicks, n, ticks) {
+  if (!Number.isInteger(totalTicks) || totalTicks <= 0 || !Number.isInteger(n) || n < 2 || ticks.length !== n) return false;
+  for (let i = 0; i < n; i += 1) {
+    if (ticks[i] !== tupletTickAt(totalTicks, n, i)) return false;
+  }
+  return true;
+}
 function withDots(base, dots) {
   if (dots === 0) return base;
   return Math.round(base * (dots === 1 ? 1.5 : 1.75));
@@ -93,9 +109,19 @@ function beamCount(ticks) {
   return Number.isInteger(n) ? n : 0;
 }
 function tupletBeamCount(totalTicks, n) {
-  if (n <= 1 || totalTicks <= 0) return 0;
-  const replaced = 2 ** Math.floor(Math.log2(n));
-  return beamCount(Math.floor(totalTicks / replaced));
+  if (!Number.isFinite(totalTicks) || !Number.isFinite(n) || n <= 1 || totalTicks <= 0) return 0;
+  const replaced = 2 ** Math.floor(Math.log2(Math.min(n, MAX_TUPLET_NOTES)));
+  if (!Number.isFinite(replaced) || replaced < 1) return 0;
+  const nominal = totalTicks / replaced;
+  for (let beams = 0; beams <= 6; beams += 1) {
+    const unit = TICKS_PER_BEAT / 2 ** beams;
+    for (const factor of [1, 1.5, 1.75]) {
+      if (Math.abs(unit * factor - nominal) < 0.5) {
+        return unit * factor >= TICKS_PER_BEAT ? 0 : beams;
+      }
+    }
+  }
+  return beamCount(Math.floor(nominal));
 }
 
 // src/v2/parts.ts
@@ -183,7 +209,18 @@ function withConductor(score2, id) {
   if (headBar) keptBars.add(headBar.id);
   const clean = target.events.filter((e) => e.kind !== "jump" && (e.kind !== "barline" || keptBars.has(e.id))).map((e) => {
     if (e.kind !== "barline") return e;
-    const { repeat: _r, times: _t, volta: _v, voltaOpen: _o, beatAfter: _b, breakAfter: _br, bpmAfter: _bm, ...bar } = e;
+    const {
+      repeat: _r,
+      times: _t,
+      volta: _v,
+      voltaOpen: _o,
+      beatAfter: _b,
+      breakAfter: _br,
+      bpmAfter: _bm,
+      dashed: _d,
+      free: _f,
+      ...bar
+    } = e;
     return bar;
   });
   const sourceStarts = [0, ...sourceMeasures.map((m) => m.to)];
@@ -209,20 +246,39 @@ function withConductor(score2, id) {
           src = rest;
         }
       }
-      const attributes = { repeat: src.repeat, times: src.times, volta: src.volta, voltaOpen: src.voltaOpen, partial: src.partial, beatAfter: src.beatAfter, breakAfter: src.breakAfter, bpmAfter: src.bpmAfter };
+      const attributes = {
+        style: src.style ?? "single",
+        dashed: src.dashed,
+        free: src.free,
+        repeat: src.repeat,
+        times: src.times,
+        volta: src.volta,
+        voltaOpen: src.voltaOpen,
+        partial: src.partial,
+        beatAfter: src.beatAfter,
+        breakAfter: src.breakAfter,
+        bpmAfter: src.bpmAfter
+      };
       if (clean[index]?.kind === "barline") clean[index] = { ...clean[index], ...attributes };
       else if (boundary === 0) {
-        clean.unshift({ id: `p${id}:conductor:start`, kind: "barline", style: "single", ...attributes });
+        clean.unshift({ id: `p${id}:conductor:start`, kind: "barline", ...attributes });
         index = 0;
       }
     }
     const jumps = [];
+    const tailJumps = [];
     const following = boundary === 0 ? sourceHead : [];
-    if (boundary > 0) for (let j = at; j < score2.events.length && !("ticks" in score2.events[j]); j++) following.push(score2.events[j]);
+    if (boundary > 0) {
+      for (let j = at; j < score2.events.length && !("ticks" in score2.events[j]); j++) following.push(score2.events[j]);
+      for (let j = at - 2; j >= 0 && score2.events[j].kind === "jump"; j--) tailJumps.unshift({ ...score2.events[j] });
+    }
     for (const e of following) {
       if (e.kind === "jump" || e.kind === "barline" && e.id !== src?.id) jumps.push({ ...e, id: `p${id}:conductor:${e.id}` });
     }
     if (jumps.length && index >= 0) clean.splice(index + 1, 0, ...jumps);
+    if (tailJumps.length && index >= 0) {
+      clean.splice(index, 0, ...tailJumps.map((e) => ({ ...e, id: `p${id}:conductor:${e.id}` })));
+    }
   }
   return { ...target, events: clean };
 }
@@ -490,6 +546,19 @@ function autoGroupBeats(score2) {
     )
   };
 }
+function healDurations(score2) {
+  let healed = false;
+  const events = score2.events.map((e) => {
+    if (e.kind !== "note" && e.kind !== "rest") return e;
+    const t = e;
+    if (decodeDslDuration(t.ticks, t.dot ?? 0)) return e;
+    const shape = normalizeDslDuration(t.ticks, t.dot ?? 0);
+    if (!shape) return e;
+    healed = true;
+    return { ...t, dot: shape.dot };
+  });
+  return healed ? { ...score2, events } : score2;
+}
 
 // src/v2/lyrics.ts
 function lyricTrackNames(score2) {
@@ -571,7 +640,7 @@ function applyLyricLinks(score2, rows) {
 }
 
 // src/v2/dsl.ts
-var NOTE_RE = /^([v^#b♯♭♮]*)([0-7Xx])([v^]*)(\.{0,2})(?:\/([1-8]))?(-*)(~?)([!=>@HtkVfdmwsxqhrguazR]*)('([0-5]))?(\[[^[\]]{1,3}\])?$/;
+var NOTE_RE = /^([v^#b♯♭♮]*)([0-7Xx])([v^]*)(\.{0,2})(?:\/([1-8]))?(-*)(~?)([!=>@HtkVfdmwsxqhrguazR]*)('([0-5]))?(\[[^[\]]{1,4}\])?$/;
 var TECHNIQUE_LETTER = {
   V: "breath",
   // 换气 V（大写，避开低八度点 v）
@@ -624,6 +693,30 @@ var DEFAULT_META = {
   // 默认值要是某件乐器的话，老谱一播就变成那件乐器，不可预期
   patch: 0
 };
+var FATAL_ERROR_RE = /不支持的 JPS 语法版本|多声部文件需要在谱头写|多声部文件的音符必须写在|谱面为空|声明应为|编号 \d+ 重复|锚定范围不合法|锚定音符不存在|歌词/;
+var DiagCollector = class extends Array {
+  constructor() {
+    super(...arguments);
+    this.issues = [];
+    this.ctx = {};
+  }
+  push(...items) {
+    for (const item of items) {
+      this.issues.push({
+        ...this.ctx,
+        message: item,
+        ...FATAL_ERROR_RE.test(item) ? { fatal: true } : {}
+      });
+    }
+    return super.push(...items);
+  }
+};
+function isFatalIssue(issue) {
+  return issue.fatal === true || FATAL_ERROR_RE.test(issue.message);
+}
+function fatalErrors(result) {
+  return (result.issues ?? result.errors.map((message) => ({ message }))).some(isFatalIssue);
+}
 function parseGraceNotes(text2) {
   if (!text2) return null;
   const parts = text2.match(/[#b♯♭♮]*[1-7][v^]*/g);
@@ -699,8 +792,11 @@ function parseDsl(text2) {
   if (!modern) return parseSingle(text2);
   const header = [];
   const blocks = [];
-  const errors = [];
-  for (const raw of text2.split(/\r?\n/)) {
+  const errors = new DiagCollector();
+  const headerLines = text2.split(/\r?\n/);
+  for (let srcIdx = 0; srcIdx < headerLines.length; srcIdx++) {
+    const raw = headerLines[srcIdx];
+    errors.ctx = { line: srcIdx + 1 };
     const line = raw.trim();
     if (/^@part\b/i.test(line)) {
       const match = /^@part\s+([1-9]\d*)\s+("(?:[^"\\]|\\.)*")\s*$/i.exec(line);
@@ -743,6 +839,16 @@ function parseDsl(text2) {
       } catch {
         errors.push('\u6B4C\u8BCD\u884C\u540D\u79F0\u5E94\u4E3A @lyricNames ["\u7B2C\u4E00\u6BB5", "\u7B2C\u4E8C\u6BB5"]\uFF0C\u653E\u5728\u5173\u8054\u58F0\u90E8\u58F0\u660E\u4E4B\u540E\uFF0C\u6700\u591A\u516D\u6761');
       }
+    } else if (/^@lyriccolors\b/i.test(line)) {
+      const block = blocks[blocks.length - 1];
+      const isColor = (c) => typeof c === "string" && /^#[0-9a-fA-F]{3,8}$/.test(c);
+      try {
+        const colors = JSON.parse(line.replace(/^@lyriccolors\s*/i, ""));
+        if (!block || !Array.isArray(colors) || colors.length > 6 || colors.some((c) => c !== null && !isColor(c))) throw new Error();
+        block.lyricColors = colors;
+      } catch {
+        errors.push('\u6B4C\u8BCD\u884C\u989C\u8272\u5E94\u4E3A @lyricColors ["#e6194b", null]\uFF0C\u653E\u5728\u5173\u8054\u58F0\u90E8\u58F0\u660E\u4E4B\u540E\uFF0C\u6700\u591A\u516D\u6761');
+      }
     } else if (/^@patch\b/i.test(line) && blocks.length) {
       const m = /^@patch\s+(\d+)\s*$/i.exec(line);
       const block = blocks[blocks.length - 1];
@@ -763,14 +869,28 @@ function parseDsl(text2) {
     else if (line && !line.startsWith("//") && line !== "---") header.push(raw);
   }
   const withCues = (r2) => {
-    if (cueErrors.length) return { score: null, errors: [...r2.errors, ...cueErrors] };
-    if (!cueBlocks.length || !r2.score) return r2;
+    const preIssues = r2.issues ?? r2.errors.map((message) => ({ message }));
+    const finish = (cues2) => {
+      const allErrors = [...r2.errors, ...cueErrors];
+      const allIssues = [
+        ...preIssues,
+        ...cueErrors.map((message) => ({ message }))
+      ];
+      const blocked = allIssues.some(isFatalIssue);
+      return {
+        ...r2,
+        errors: allErrors,
+        issues: allIssues,
+        score: blocked || !r2.score ? null : cues2 ? { ...r2.score, cues: cues2 } : r2.score
+      };
+    };
+    if (preIssues.some(isFatalIssue) || !cueBlocks.length || !r2.score) return finish();
     const cues = cueBlocks.map((cb, i) => {
       const anchor = cb.nth !== void 0 ? `${cb.anchorStart}/${cb.nth}` : cb.anchorStart === cb.anchorEnd ? `${cb.anchorStart}` : `${cb.anchorStart}-${cb.anchorEnd}`;
       const body = cb.lines.join("\n");
       const parsed2 = modern ? (() => {
         const pr = parseSingle(normalizeModern(body), true);
-        return pr.score && !pr.errors.length ? { ...pr, score: autoGroupBeats(pr.score) } : pr;
+        return pr.score ? { ...pr, score: autoGroupBeats(pr.score) } : pr;
       })() : parseDsl(body);
       const base = {
         id: `cue${i + 1}`,
@@ -782,24 +902,32 @@ function parseDsl(text2) {
         })() : { anchorStart: cb.anchorStart, anchorEnd: cb.anchorEnd },
         text: cb.lines.join("\n")
       };
-      if (parsed2.errors.length || !parsed2.score) {
-        cueErrors.push(...parsed2.errors.map((e) => `\u5C0F\u5B57\u8C31\uFF08\u951A${anchor}\uFF09\uFF1A${e}`));
-        return base;
-      }
+      if (parsed2.errors.length) cueErrors.push(...parsed2.errors.map((e) => `\u5C0F\u5B57\u8C31\uFF08\u951A${anchor}\uFF09\uFF1A${e}`));
+      if (!parsed2.score) return base;
       return { ...base, events: parsed2.score.events, groups: parsed2.score.groups };
     });
-    if (cueErrors.length) return { score: null, errors: [...r2.errors, ...cueErrors] };
-    return { ...r2, score: { ...r2.score, cues } };
+    return finish(cues);
   };
-  if (errors.length) return withCues({ score: null, errors });
+  if (fatalErrors({ score: null, errors })) return withCues({ score: null, errors, issues: errors.issues, lineEvents: {} });
   if (!blocks.length) {
     const result = parseSingle(normalizeModern(text2), true);
-    return withCues({ ...result, score: result.score && !result.errors.length ? autoGroupBeats(result.score) : null });
+    return withCues({ ...result, score: result.score ? autoGroupBeats(result.score) : null });
   }
-  if (header.some((l) => l.trim() && !l.trim().startsWith("@") && !l.trim().startsWith("//"))) return { score: null, errors: ["\u591A\u58F0\u90E8\u6587\u4EF6\u7684\u97F3\u7B26\u5FC5\u987B\u5199\u5728 @part \u58F0\u90E8\u58F0\u660E\u4E4B\u540E"] };
+  if (header.some((l) => l.trim() && !l.trim().startsWith("@") && !l.trim().startsWith("//"))) {
+    errors.push("\u591A\u58F0\u90E8\u6587\u4EF6\u7684\u97F3\u7B26\u5FC5\u987B\u5199\u5728 @part \u58F0\u90E8\u58F0\u660E\u4E4B\u540E");
+    return withCues({ score: null, errors, issues: errors.issues, lineEvents: {} });
+  }
   const parsed = blocks.map((b) => ({ block: b, result: parseSingle(normalizeModern([...header, ...b.lines].join("\n")), true) }));
-  for (const { block, result } of parsed) errors.push(...result.errors.map((e) => `${block.name}\uFF1A${e}`));
-  if (errors.length || parsed.some((p) => !p.result.score)) return { score: null, errors };
+  const mergedLineEvents = {};
+  for (const { block, result } of parsed) {
+    for (const [ln, ids] of Object.entries(result.lineEvents ?? {})) mergedLineEvents[`${block.name}#${ln}`] = ids;
+    for (const issue of result.issues ?? result.errors.map((message) => ({ message }))) {
+      errors.push(`${block.name}\uFF1A${issue.message}`);
+      const added = errors.issues[errors.issues.length - 1];
+      if (added) Object.assign(added, { ...issue, part: block.name, message: added.message });
+    }
+  }
+  if (fatalErrors({ score: null, errors }) || parsed.some((p) => !p.result.score)) return withCues({ score: null, errors, issues: errors.issues, lineEvents: mergedLineEvents });
   return withCues({ score: assembleParts(parsed[0].result.score, parsed.map(({ block, result }) => {
     const { lines: _lines, ...info } = block;
     return namespacePart(autoGroupBeats(result.score), {
@@ -808,7 +936,7 @@ function parseDsl(text2) {
       solo: info.solo ?? false,
       hidden: info.hidden ?? false
     });
-  })), errors });
+  })), errors, issues: errors.issues, lineEvents: mergedLineEvents });
 }
 function normalizeModern(text2) {
   return text2.split(/(^\s*@[^\n]*$|^\s*\/\/[^\n]*$|^\s*歌词(?:线)?[1-6]:[^\n]*$)/m).map((segment) => {
@@ -822,9 +950,11 @@ function normalizeModern(text2) {
   }).join("");
 }
 function parseSingle(text2, modern = false) {
-  const errors = [];
+  const errors = new DiagCollector();
   const meta = { ...DEFAULT_META };
   const body = [];
+  const bodyLineNo = [];
+  const lineEvents = {};
   const hasBody = text2.split(/\r?\n/).some((raw) => {
     const line = raw.trim();
     return !!line && line !== "---" && !line.startsWith("//") && !line.startsWith("@") && !/^歌词(线)?[1-6]:/.test(line);
@@ -833,7 +963,10 @@ function parseSingle(text2, modern = false) {
   const lyricNumbers = /* @__PURE__ */ new Set();
   const lyricLinks = [];
   const linkNumbers = /* @__PURE__ */ new Set();
-  for (const raw of text2.split(/\r?\n/)) {
+  const srcLines = text2.split(/\r?\n/);
+  for (let srcIdx = 0; srcIdx < srcLines.length; srcIdx++) {
+    const raw = srcLines[srcIdx];
+    errors.ctx = { line: srcIdx + 1 };
     const line = raw.trim();
     if (!line || line === "---") continue;
     if (line.startsWith("//")) continue;
@@ -929,6 +1062,7 @@ function parseSingle(text2, modern = false) {
       continue;
     }
     body.push(line);
+    bodyLineNo.push(srcIdx + 1);
   }
   const events = [];
   const groups = [];
@@ -945,6 +1079,7 @@ function parseSingle(text2, modern = false) {
   const slurStack = [];
   let slurSeq = 0;
   let currentGroup = null;
+  let spanTuplet = null;
   const topGroup = () => currentGroup;
   const addTie = (fromId, toId, kind, g) => {
     const from = byId.get(fromId);
@@ -971,7 +1106,13 @@ function parseSingle(text2, modern = false) {
       return;
     }
     const dotCount = dots.length;
-    const ticks = withDots(base, dotCount) + dashes.length * TICKS_PER_BEAT;
+    let ticks = withDots(base, dotCount) + dashes.length * TICKS_PER_BEAT;
+    const span = spanTuplet;
+    if (span) {
+      if (dots === "" && !div && dashes === "") ticks = tupletTickAt(span.spanTicks, span.n, span.used);
+      else span.explicit = true;
+      span.used += 1;
+    }
     const isX = digit === "X" || digit === "x";
     const degree = isX ? 0 : Number(digit);
     const id = nextId();
@@ -1084,6 +1225,7 @@ function parseSingle(text2, modern = false) {
   };
   const openGroup = () => {
     if (currentGroup) errors.push("\u62CD\u5185\u7EC4\u4E0D\u80FD\u5D4C\u5957");
+    spanTuplet = null;
     const id = `g${++groupSeq}`;
     const g = { id, totalTicks: 0, memberIds: [] };
     groups.push(g);
@@ -1104,16 +1246,23 @@ function parseSingle(text2, modern = false) {
     }
     currentGroup.totalTicks = sum;
     if (modern) {
-      const maxTicks = !currentGroup.tuplet ? groupTicks(currentBeat) : TICKS_PER_BEAT;
+      const tupletN = currentGroup.tuplet;
+      const span = spanTuplet && tupletN ? spanTuplet : null;
+      if (span && span.explicit && tupletN) {
+        errors.push(`\u8DE8\u62CD\u8FDE\u97F3 <${tupletN}:${span.spanBeats}> \u7684\u6210\u5458\u8981\u7701\u5199\u65F6\u503C\uFF0C\u4E0D\u80FD\u5E26\u9664\u6CD5/\u9644\u70B9/\u589E\u65F6\u7EBF`);
+      }
+      const maxTicks = span && tupletN ? span.spanTicks : !tupletN ? groupTicks(currentBeat) : TICKS_PER_BEAT;
       if (sum > maxTicks) errors.push(`\u62CD\u7EC4\u65F6\u503C\u8D85\u8FC7 ${maxTicks / TICKS_PER_BEAT} \u62CD\uFF1B${currentGroup.tuplet ?? ""} \u8FDE\u97F3\u7701\u5199\u5FC5\u987B\u662F <${currentGroup.tuplet ?? 3}: 1 2 3>\uFF0C\u5176\u4ED6\u60C5\u51B5\u8BF7\u660E\u786E\u6BCF\u97F3\u65F6\u503C`);
       if (currentGroup.tuplet && currentGroup.memberIds.length !== currentGroup.tuplet) errors.push(`${currentGroup.tuplet} \u8FDE\u97F3\u9700\u8981 ${currentGroup.tuplet} \u4E2A\u6210\u5458`);
     }
     currentGroup = null;
+    spanTuplet = null;
   };
   const pushBarline = (style, partial = false, hidden = false, dashed = false) => {
     if (currentGroup) {
       errors.push("\u62CD\u5185\u7EC4\u4E0D\u5F97\u8DE8\u5C0F\u8282\uFF0C\u8BF7\u5148\u7528 > \u6536\u5C3E");
       currentGroup = null;
+      spanTuplet = null;
     }
     const id = nextId();
     const ev = partial ? { id, kind: "barline", style, partial: true } : { id, kind: "barline", style };
@@ -1127,6 +1276,7 @@ function parseSingle(text2, modern = false) {
     if (currentGroup) {
       errors.push("\u62CD\u5185\u7EC4\u4E0D\u5F97\u8DE8\u53CD\u590D\u8BB0\u53F7\uFF0C\u8BF7\u5148\u7528 > \u6536\u5C3E");
       currentGroup = null;
+      spanTuplet = null;
     }
     if (!pendingTie) lastNoteId = null;
   };
@@ -1162,9 +1312,22 @@ function parseSingle(text2, modern = false) {
     bar.volta = numbers;
     if (open) bar.voltaOpen = true;
   };
-  for (const line of body) {
-    const tokens = line.replace(/~(?=\s*[0-7Xx])/g, "~ ").split(/\s+/).filter(Boolean).flatMap((t) => /^\|(?:散|拍|速\d|音\d|同[\d,，\-—~至]|分|换行|分页|V)/.test(t) ? ["|", t.slice(1)] : [t]);
+  const protectTextParen = (s) => s.replace(/\(([^()]*)\)/g, (whole, inner) => /\s/.test(inner) && /[\u4e00-\u9fffA-Za-z]/.test(inner) && !/[\d/^~.<>|#{}[\]$:@]/.test(inner) ? whole.replace(/\s+/g, "\0") : whole);
+  for (let bodyIdx = 0; bodyIdx < body.length; bodyIdx++) {
+    const line = body[bodyIdx];
+    const lineNo = bodyLineNo[bodyIdx] ?? bodyIdx + 1;
+    const eventStart = events.length;
+    errors.ctx = { line: lineNo };
+    const tokens = protectTextParen(line.replace(/~(?=\s*[0-7Xx])/g, "~ ")).split(/\s+/).filter(Boolean).flatMap((t) => /^\|(?:散|拍|速\d|音\d|同[\d,，\-—~至]|分|换行|分页|V)/.test(t) ? ["|", t.slice(1)] : [t]).map((t) => t.replace(/\u0000/g, " "));
     for (let raw of tokens) {
+      let lastTimedId;
+      for (let k = events.length - 1; k >= 0 && k >= events.length - 12; k -= 1) {
+        if (events[k].kind === "note" || events[k].kind === "rest") {
+          lastTimedId = events[k].id;
+          break;
+        }
+      }
+      errors.ctx = { line: lineNo, token: raw, eventId: lastTimedId };
       if (raw === "\uFF08" || raw === "\uFF09") {
         const id = nextId();
         const ev = {
@@ -1209,10 +1372,25 @@ function parseSingle(text2, modern = false) {
         }
         raw = rest;
       }
-      if (raw !== "" && /^\d+:$/.test(raw)) {
+      const tupletTok = /^(\d+):(\d+(?:\.\d+)?)?$/.exec(raw);
+      if (raw !== "" && tupletTok) {
         const g = topGroup();
         if (g && g.memberIds.length === 0) {
-          g.tuplet = Number(raw.slice(0, -1));
+          const n = Number(tupletTok[1]);
+          if (!Number.isInteger(n) || n < 2 || n > MAX_TUPLET_NOTES) {
+            errors.push(`\u8FDE\u97F3\u6807\u53F7\u65E0\u6548\uFF1A<${raw}>\uFF08\u8FDE\u97F3\u6570\u987B\u4E3A 2\u2013${MAX_TUPLET_NOTES} \u7684\u6574\u6570\uFF09`);
+          } else {
+            g.tuplet = n;
+            if (tupletTok[2] !== void 0) {
+              const spanBeats = Number(tupletTok[2]);
+              const spanTicks = spanBeats * TICKS_PER_BEAT;
+              if (!Number.isFinite(spanBeats) || spanBeats < 1 || spanBeats > MAX_TUPLET_SPAN_BEATS || !Number.isInteger(spanTicks) || spanTicks < n) {
+                errors.push(`\u8FDE\u97F3\u6807\u53F7\u65E0\u6548\uFF1A<${raw}>`);
+              } else {
+                spanTuplet = { n, spanTicks, spanBeats, used: 0, explicit: false };
+              }
+            }
+          }
           raw = "";
         }
       }
@@ -1273,7 +1451,7 @@ function parseSingle(text2, modern = false) {
             }
           } else if (raw.startsWith("\u901F")) {
             const bpm = Number(raw.slice(1));
-            if (!Number.isInteger(bpm) || bpm < 20 || bpm > 300) errors.push(`\u901F\u5EA6\u4E0D\u5408\u6CD5\uFF08\u5E94\u4E3A 20-300 \u7684\u6574\u6570\uFF09\uFF1A${raw}`);
+            if (!Number.isFinite(bpm) || bpm < 20 || bpm > 300) errors.push(`\u901F\u5EA6\u4E0D\u5408\u6CD5\uFF08\u5E94\u4E3A 20-300\uFF09\uFF1A${raw}`);
             else bar.bpmAfter = bpm;
           } else if (raw.startsWith("\u97F3")) {
             const patch = Number(raw.slice(1));
@@ -1417,6 +1595,8 @@ function parseSingle(text2, modern = false) {
         else closeGroup();
       }
     }
+    const ids = events.slice(eventStart).map((e) => e.id);
+    if (ids.length) lineEvents[lineNo] = ids;
   }
   for (let i = slurStack.length - 1; i >= 0; i -= 1) {
     errors.push("\u8C31\u9762\u7ED3\u675F\u65F6 ( \u672A\u95ED\u5408");
@@ -1465,28 +1645,34 @@ function parseSingle(text2, modern = false) {
     errors.push(...applied.errors);
   }
   return {
-    score: score2,
-    errors
+    // 解析出口兜底：旧版本残留 / 外部工具带入的 tick+附点矛盾状态就地修复，
+    // 后续序列化 / 校验 / 播放看到的都是可写回的干净数据
+    score: score2 ? healDurations(score2) : score2,
+    errors,
+    issues: errors.issues,
+    lineEvents
   };
 }
 function renderDuration(ticks, dot) {
   const dots = dot ?? 0;
-  const shape = decodeDslDuration(ticks, dots);
-  if (!shape) throw new Error(`tick ${ticks}\uFF08\u9644\u70B9\u6570 ${dots}\uFF09\u6CA1\u6709\u5BF9\u5E94\u7684\u5199\u6CD5\uFF0C\u65E0\u6CD5\u65E0\u635F\u8FD8\u539F`);
+  const shape = decodeDslDuration(ticks, dots) ?? normalizeDslDuration(ticks, dots);
+  if (!shape) return "";
   const div = TICK_DIVISIONS[shape.base];
   let s = dots === 1 ? "." : dots === 2 ? ".." : "";
   if (div !== 1) s += `/${div}`;
   return s + "-".repeat(shape.dashes);
 }
-function renderTimed(ev, tieOut, modern = false, explicitDuration = false) {
+function renderTimed(ev, tieOut, modern = false, explicitDuration = false, omitDuration = false) {
   let duration = "";
-  try {
-    const writableDot = normalizeDslDuration(ev.ticks, ev.dot ?? 0)?.dot ?? (ev.dot ?? 0);
-    duration = renderDuration(ev.ticks, writableDot);
-  } catch (err) {
-    console.warn("[serializeDsl] \u65F6\u503C\u65E0\u5BF9\u5E94\u5199\u6CD5\uFF0C\u9000\u56DE\u65E0\u65F6\u503C\u8BB0\u53F7", ev.ticks, ev.dot, err);
+  if (!omitDuration) {
+    try {
+      const writableDot = normalizeDslDuration(ev.ticks, ev.dot ?? 0)?.dot ?? (ev.dot ?? 0);
+      duration = renderDuration(ev.ticks, writableDot);
+    } catch (err) {
+      console.warn("[serializeDsl] \u65F6\u503C\u65E0\u5BF9\u5E94\u5199\u6CD5\uFF0C\u9000\u56DE\u65E0\u65F6\u503C\u8BB0\u53F7", ev.ticks, ev.dot, err);
+    }
+    duration = duration || (explicitDuration ? "/1" : "");
   }
-  duration = duration || (explicitDuration ? "/1" : "");
   const short = modern ? duration.replace(/\/(2|4|8)(?!\d)/g, (_, n2) => "/".repeat(Math.log2(Number(n2)))) : duration;
   if (ev.kind === "rest") {
     if (ev.repeatBar) return "%";
@@ -1508,7 +1694,7 @@ function renderTimed(ev, tieOut, modern = false, explicitDuration = false) {
   const trem = n.tremolo ? "z".repeat(n.tremolo) : "";
   const trEnd = n.trillEnd ? "R" : "";
   const fng = n.fingering ? `'${n.fingering}` : "";
-  const cust = n.mark && /^[^[\]]{1,3}$/.test(n.mark) ? `[${n.mark}]` : "";
+  const cust = n.mark && /^[^[\]]{1,4}$/.test(n.mark) ? `[${n.mark}]` : "";
   const gb = n.graceBefore?.length ? `{${n.graceBefore.map(renderGraceNote).join("")}}` : "";
   const ga = n.graceAfter?.length ? `{${n.graceAfter.map(renderGraceNote).join("")}}` : "";
   return `${gb}${body}${tieOut ? "~" : ""}${arts}${ferm}${tong}${tech}${arp}${trem}${trEnd}${fng}${cust}${gray}${ga}`;
@@ -1524,6 +1710,8 @@ ${parts.map((part) => {
       const body = serializeSingle(partScore(score2, part.id)).split("\n\n").slice(1).join("\n\n");
       const names = part.lyricNames?.length ? `
 @lyricNames ${JSON.stringify(part.lyricNames)}` : "";
+      const colors = part.lyricColors?.some((c) => c) ? `
+@lyricColors ${JSON.stringify(part.lyricColors)}` : "";
       const staff = part.staffInstrument || part.staffClef ? `
 @staff ${part.staffInstrument ?? "concert"} ${part.staffClef ?? "auto"}` : "";
       const patchLine = part.patch !== void 0 && part.patch !== score2.meta.patch ? `
@@ -1532,7 +1720,7 @@ ${parts.map((part) => {
 @patchOct ${part.patchOctave}` : "";
       const hideLine = part.hidden ? "\n@hidden on" : "";
       return `@part ${part.id} ${JSON.stringify(part.name)}
-@mix ${part.gain} ${part.muted ? "off" : "on"} ${part.solo ? "solo" : "all"}${patchLine}${octLine}${hideLine}${staff}${names}
+@mix ${part.gain} ${part.muted ? "off" : "on"} ${part.solo ? "solo" : "all"}${patchLine}${octLine}${hideLine}${staff}${names}${colors}
 ${body}`;
     }).join("\n\n")}${cues}`;
   }
@@ -1691,15 +1879,24 @@ function serializeSingle(score2) {
       const g = score2.groups.find((x) => x.id === ev.groupId && !x.auto);
       if (g && g.memberIds[0] === ev.id) {
         const members = g.memberIds.map((id) => byId.get(id)).filter((m) => !!m && (m.kind === "note" || m.kind === "rest"));
+        let spanBeats = 0;
+        const tupletN = g.tuplet;
+        const total = g.totalTicks;
+        const uniform = !!tupletN && tupletN >= 2 && Number.isFinite(total) && total > 0 && isUniformTupletTicks(total, tupletN, members.map((m) => m.ticks));
+        if (score2.format === 3 && tupletN && tupletN >= 2 && tupletN <= MAX_TUPLET_NOTES && members.length === tupletN && uniform && total <= MAX_TUPLET_SPAN_BEATS * TICKS_PER_BEAT) {
+          const s = total / TICKS_PER_BEAT;
+          const spanText = Number(s.toFixed(6));
+          if (Number.isFinite(spanText) && spanText >= 1 && spanText <= MAX_TUPLET_SPAN_BEATS && Number.isInteger(spanText * TICKS_PER_BEAT) && (s !== 1 || tupletN > MAX_DIVISION)) spanBeats = spanText;
+        }
         const inner = members.map((m) => {
           const pre = slurPreOf(m);
           const midSlur = slurMidOf(m);
           const post = slurPostOf(m);
           const dyn = m.kind === "note" ? [m.dynamic, m.hairpinTo ? void 0 : m.hairpin].filter(Boolean).join(" ") : "";
           const kc = m.kind === "note" && m.keyChange ? `\u8F6C${m.keyChange} ` : "";
-          return `${octavaStartOf(m)}${rangeStart(m)}${kc}${dyn ? `${dyn} ` : ""}${pre}${renderTimed(m, tieOut(m), score2.format === 3, score2.format === 3 && g.tuplet != null)}${midSlur}${post}${rangeEnd(m)}${octavaEndOf(m)}`;
+          return `${octavaStartOf(m)}${rangeStart(m)}${kc}${dyn ? `${dyn} ` : ""}${pre}${renderTimed(m, tieOut(m), score2.format === 3, score2.format === 3 && g.tuplet != null, spanBeats > 0)}${midSlur}${post}${rangeEnd(m)}${octavaEndOf(m)}`;
         }).join(" ");
-        out.push(`<${g.tuplet ? `${g.tuplet}: ` : ""}${inner}>`);
+        out.push(spanBeats > 0 ? `<${g.tuplet}:${spanBeats} ${inner}>` : `<${g.tuplet ? `${g.tuplet}: ` : ""}${inner}>`);
         members.forEach((m) => emitted.add(m.id));
         continue;
       }
@@ -1934,6 +2131,7 @@ function addPlaybackAnchors(lines, glyph) {
 }
 
 // src/v2/notationFont.ts
+var NOTATION_TITLE_FONT_SIZE = 28;
 function notationDigitWidth(fontSize = 21) {
   return fontSize * 1139 / 2048;
 }
@@ -1969,6 +2167,10 @@ function layoutEnsemble(score2, opts, layoutSingle) {
   const hasCue = !opts.lineHeight && (score2.cues ?? []).some((c) => c.events?.length);
   const cueRowH = hasCue ? layoutSingle({ ...singles[0], cues: score2.cues }, probeOpts).lineHeight : 0;
   const rowH = opts.lineHeight ?? Math.max(...measured.map((s) => s.lineHeight), cueRowH);
+  const half = rowH / 2;
+  const rowAbove = measured.map((m) => Math.max(half, ...m.lines.map((ln) => ln.above ?? half)));
+  const rowBelow = measured.map((m) => Math.max(half, ...m.lines.map((ln) => (ln.height ?? m.lineHeight) - (ln.above ?? half))));
+  const bandH = rowAbove.map((a, pi) => Math.max(rowH, a + rowBelow[pi]));
   const left = (opts.padding ?? 40) + Math.min(112, Math.max(52, ...parts.map((p) => [...p.name].length * 12))) * k;
   const right = opts.contentWidth - (opts.padding ?? 40);
   const available = Math.max(160, right - left);
@@ -2125,15 +2327,16 @@ function layoutEnsemble(score2, opts, layoutSingle) {
   ));
   const title = placed[0].title;
   const startY = 20 + (title?.height ?? 0);
-  const systemH = parts.length * rowH + 24 * k;
+  const systemH = bandH.reduce((sum, h) => sum + h, 0) + 24 * k;
   const lines = [];
   const hitIndex = [];
   const systems = [];
   for (let si = 0; si <= system; si++) {
     const from = lines.length;
+    let bandTop = startY + si * systemH;
     for (let pi = 0; pi < parts.length; pi++) {
       const source = placed[pi].lines.find((line2) => line2.items.some((it) => positions.get(it.eventId)?.line === si));
-      const y = startY + si * systemH + pi * rowH + rowH / 2;
+      const y = bandTop + rowAbove[pi];
       const lead = systemLead[si] ?? 0;
       const leadingMeter = lead > 0 ? { meter: systemMeter[si] ?? "", x: left + lead * 0.45 } : void 0;
       const meterMoved = !!systemMeter[si + 1];
@@ -2146,10 +2349,12 @@ function layoutEnsemble(score2, opts, layoutSingle) {
         system: si,
         leadingMeter,
         meterMoved,
-        // 跳房子括线只画在**每个系统的第一行**（总谱记谱惯例）：withConductor 把
-        // volta 属性抄给了每个声部，各声部的单声部排版都会算出一份，不剥的话
-        // 每行头上都悬一个「2」（用户 2026-11-06 实测）
-        ...pi === 0 ? {} : { voltas: [] }
+        // 显式写行带：播放底色整行高、小字谱锚定、band 断言都以它为准
+        above: rowAbove[pi],
+        height: bandH[pi]
+        // 跳房子括线**每个声部都画**（用户 2026-11-11 定，推翻 2026-11-06 的
+        // 「只画第一行」）：withConductor 已把 volta 同步给所有声部，各声部的
+        // 单声部排版各算各的括线，纵向贴各自谱行上方
       } : {
         index: lines.length,
         y,
@@ -2163,15 +2368,18 @@ function layoutEnsemble(score2, opts, layoutSingle) {
         partName: parts[pi].name,
         system: si,
         leadingMeter,
-        meterMoved
+        meterMoved,
+        above: rowAbove[pi],
+        height: bandH[pi]
       };
       lines.push(line);
       if (source) {
         const ids = new Set(source.items.map((it) => it.eventId));
         hitIndex.push(...placed[pi].hitIndex.filter((b) => ids.has(b.eventId)).map((b) => ({ ...b, y: b.y + y - source.y })));
       }
+      bandTop += bandH[pi];
     }
-    systems.push({ from, to: lines.length, top: lines[from].y - rowH / 2, bottom: lines[lines.length - 1].y + rowH / 2, bracketX: left - 14 * k });
+    systems.push({ from, to: lines.length, top: startY + si * systemH, bottom: bandTop, bracketX: left - 14 * k });
   }
   addPlaybackAnchors(lines, measured[0].glyph);
   const cues = placeCueStaves(score2, { lines, lineHeight: rowH, unit: opts.unit ?? PX_PER_BEAT_DEFAULT / TICKS_PER_BEAT, fontSize: measured[0].glyph.fontSize });
@@ -2394,11 +2602,13 @@ function layoutScore(score2, opts) {
   const maxX = Math.max(opts.fitWidth ? 1 : 240, opts.contentWidth - padding - (opts.rightPadding ?? padding));
   const meta = score2.meta;
   const title = opts.showTitle === false ? null : (() => {
-    const y = padTop + 16;
+    const colBaseY = padTop + 16;
+    const y = colBaseY + NOTATION_TITLE_FONT_SIZE;
     const subY = y + notationDigitInkHeight(fontSize) * 3.714;
-    const colY = subY - 6;
+    const colSubY = colBaseY + notationDigitInkHeight(fontSize) * 3.714;
+    const colY = colSubY - 6;
     const rowH = notationHeaderRowHeight(fontSize);
-    const tempoY = subY + notationDigitInkHeight(fontSize) * 1.9;
+    const tempoY = colSubY + notationDigitInkHeight(fontSize) * 1.9 + (fontSize - notationHeaderInfoSize(fontSize));
     const rightLines = (meta.notes ?? []).slice(0, 4);
     return {
       title: meta.title,
@@ -2419,14 +2629,16 @@ function layoutScore(score2, opts) {
       rightX: opts.contentWidth - (opts.rightPadding ?? padding),
       centerX: opts.contentWidth / 2,
       edit: {
-        // 28 = 标题字号；+20 给图标留出与歌名的间距，别贴着字
-        cx: opts.contentWidth / 2 + estimateWidth(meta.title, 28) / 2 + 20,
+        // NOTATION_TITLE_FONT_SIZE = 标题字号；+20 给图标留出与歌名的间距，别贴着字
+        cx: opts.contentWidth / 2 + estimateWidth(meta.title, NOTATION_TITLE_FONT_SIZE) / 2 + 20,
         cy: y,
         size: PENCIL_SIZE
       },
-      // 谱头总高：两列谁伸得更低取谁，底边留净空——首行有标记/8va 时留 20
-      //（标记墨迹上探到中线上方 ~54px，别压住），干净的首行只留 8px 贴紧
+      // 谱头总高：三区谁伸得更低取谁（标题区已单独下移，必须算进来），
+      // 底边留净空——首行有标记/8va 时留 20（墨迹上探到中线上方 ~54px，别压住），
+      // 干净的首行只留 8px 贴紧
       height: Math.max(
+        subY + 6,
         tempoY + 6,
         rightLines.length > 0 ? colY + 4 + (rightLines.length - 1) * rowH + 6 : 0
       ) + (upNeed > 30 ? 20 : 8)
@@ -2903,7 +3115,7 @@ function layoutScore(score2, opts) {
       const x0 = beamX0(first);
       const x1 = beamX1(last);
       if (g.tuplet) {
-        for (let level = 1; level <= Math.max(1, first.beams ?? 1); level++) beams.push({ x0, x1, level, gray: groupGray });
+        for (let level = 1; level <= Math.max(0, first.beams ?? 0); level++) beams.push({ x0, x1, level, gray: groupGray });
         tuplets.push({ x0, x1, text: String(g.tuplet) });
         continue;
       }
@@ -2965,7 +3177,8 @@ function layoutScore(score2, opts) {
         kind,
         octaveUp: chain2.reduce((m, i) => Math.max(m, i.octave ?? 0), 0),
         flat: kind === "slur" && (beats > 3 * TICKS_PER_BEAT || span > 160 * k),
-        // 整条链上没有任何气息技法符号 → 弧线贴近音符画；有符号才抬到记号行之上
+        // 整条链上没有任何气息技法符号 → 弧线贴近音符画；有符号时绘制层
+        // 按字母实际墨顶贴着让位（不再整条抬到记号行之上）
         tight,
         // 链首带 slideH → 弧线中央标 h。只在本行段含该音时为真，
         // 跨行续段不会重复标；断行 stub 弧不走 pushArc，也不标。
@@ -3182,6 +3395,7 @@ function layoutScore(score2, opts) {
       line.height = (up + down + rowGap) * k;
       if (line.index === 0 && title && !hasCue && !line.voltas.length && !rowNotes.some((it) => it.tongue || it.fermata || it.custom || it.techniques?.length || it.octava)) {
         const titleBottom = Math.max(
+          title.subY + lyricFont * 0.6,
           title.tempoY + lyricFont * 0.6,
           title.rightLines.length ? title.colY + 4 + (title.rightLines.length - 1) * title.rowH + lyricFont * 0.6 : 0
         );
@@ -3218,6 +3432,9 @@ function layoutScore(score2, opts) {
   })), lyricFont);
   lines.forEach((line, i) => {
     if (lyricLines[i].length) line.lyricLines = lyricLines[i];
+  });
+  if (score2.part?.lyricColors?.some((c) => c)) lines.forEach((line) => {
+    line.lyricColors = score2.part.lyricColors;
   });
   const cues = placeCueStaves(score2, { lines, lineHeight, unit, fontSize });
   return {
@@ -3412,7 +3629,7 @@ function validateGroups(score2) {
   score2.events.forEach((e, i) => index.set(e.id, i));
   for (const [i, e] of score2.events.entries()) {
     if (e.kind === "barline" && e.beatAfter && !validMeter(e.beatAfter)) out.push({ code: "E2", message: `\u62CD\u53F7\u4E0D\u5408\u6CD5\uFF1A${e.beatAfter}${gbNote("meter")}` });
-    if (e.kind === "barline" && e.bpmAfter !== void 0 && (!Number.isInteger(e.bpmAfter) || e.bpmAfter < 20 || e.bpmAfter > 300)) out.push({ code: "E2", message: `\u901F\u5EA6\u4E0D\u5408\u6CD5\uFF08\u5E94\u4E3A 20-300 \u7684\u6574\u6570\uFF09\uFF1A${e.bpmAfter}` });
+    if (e.kind === "barline" && e.bpmAfter !== void 0 && (!Number.isFinite(e.bpmAfter) || e.bpmAfter < 20 || e.bpmAfter > 300)) out.push({ code: "E2", message: `\u901F\u5EA6\u4E0D\u5408\u6CD5\uFF08\u5E94\u4E3A 20-300\uFF09\uFF1A${e.bpmAfter}` });
     if (e.kind === "barline" && e.patchAfter !== void 0 && (!Number.isInteger(e.patchAfter) || e.patchAfter < 0 || e.patchAfter > 255)) out.push({ code: "E2", message: `\u97F3\u8272\u53F7\u4E0D\u5408\u6CD5\uFF08\u5E94\u4E3A 0-255 \u7684\u6574\u6570\uFF09\uFF1A${e.patchAfter}` });
     if (e.kind === "note" && e.hairpinTo) {
       const target = index.get(e.hairpinTo) ?? -1;
@@ -3454,7 +3671,10 @@ function validateGroups(score2) {
         message: `\u03A3 \u6210\u5458\u65F6\u503C ${sum} \u2260 \u7EC4\u603B\u65F6\u503C ${g.totalTicks}`
       });
     }
-    const maxGroup = score2.format === 3 && !g.tuplet ? groupTicks(meterAt(score2, index.get(g.memberIds[0]) ?? 0)) : TICKS_PER_BEAT;
+    const meter = meterAt(score2, index.get(g.memberIds[0]) ?? 0);
+    const options = meterBeatOptions(meter).filter((b) => Number.isFinite(b) && b > 0);
+    const capBeats = options.length ? Math.max(...options) : 4;
+    const maxGroup = !g.tuplet ? score2.format === 3 ? groupTicks(meter) : TICKS_PER_BEAT : capBeats * TICKS_PER_BEAT;
     if (g.totalTicks > maxGroup) {
       out.push({
         code: "I2",
@@ -3478,15 +3698,18 @@ function validateGroups(score2) {
         message: `\u6210\u5458\u4E0D\u8FDE\u7EED\uFF0C\u4E2D\u95F4\u5939\u4E86 ${gaps.length} \u4E2A\u522B\u7684\u4E8B\u4EF6\uFF08\u9996\u4E2A ${gaps[0].kind}\uFF09`
       });
     }
-    if (!isLegalTick(g.totalTicks)) {
+    if (!isLegalTick(g.totalTicks) && !normalizeDslDuration(g.totalTicks, 0)) {
       out.push({
         code: "I4",
         groupId: g.id,
         message: `\u7EC4\u603B\u65F6\u503C ${g.totalTicks} \u4E0D\u662F\u5408\u6CD5 tick\uFF08\u5019\u9009 ${LEGAL_TICKS.join("/")}\uFF09${gbNote("duration")}`
       });
     }
+    const tupletN = g.tuplet;
+    const validTupletN = Number.isInteger(tupletN) && (tupletN ?? 0) >= 2 && (tupletN ?? 0) <= MAX_TUPLET_NOTES;
+    const uniformTuplet = validTupletN && members.length === tupletN && isUniformTupletTicks(g.totalTicks, tupletN ?? 1, members.map((m) => m.ticks));
     for (const m of members) {
-      if (!isLegalTick(m.ticks)) {
+      if (!uniformTuplet && !isLegalTick(m.ticks)) {
         out.push({
           code: "I4",
           groupId: g.id,

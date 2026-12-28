@@ -5,7 +5,7 @@
  * tie 处理（§9.4）：绘制时保留两个音符，播放 / MIDI 时合并成一个长音。
  */
 
-import { TICKS_PER_BEAT } from './ticks';
+import { isUniformTupletTicks, TICKS_PER_BEAT } from './ticks';
 import { measureAt } from './expand';
 import { partScore, scoreParts } from './parts';
 import { expandUnisons } from './unison';
@@ -220,6 +220,30 @@ function buildCueTimeline(score: Score, opts: { ids?: TimelineIdFlavor; mergeTie
   return out;
 }
 
+/** 不可整除连音组（17 连音分 1 拍）的精确均分时值：成员 tick 存的是整数余数分配，
+ *  播放时序按组总时值 / n 精确等分；可整除组不进入此表（沿用成员 tick，行为不变）。 */
+function uniformTupletDurations(events: ScoreEvent[], groups: Score['groups']): Map<string, number> {
+  const out = new Map<string, number>();
+  if (!groups.length) return out;
+  const byId = new Map(events.map((e) => [e.id, e]));
+  for (const g of groups) {
+    const n = g.tuplet;
+    if (!n || n < 2 || !Number.isInteger(g.totalTicks) || g.totalTicks <= 0
+      || g.totalTicks % n === 0 || g.memberIds.length !== n) continue;
+    const ticks: number[] = [];
+    let ok = true;
+    for (const id of g.memberIds) {
+      const e = byId.get(id);
+      if (!e || (e.kind !== 'note' && e.kind !== 'rest')) { ok = false; break; }
+      ticks.push(e.ticks);
+    }
+    if (!ok || !isUniformTupletTicks(g.totalTicks, n, ticks)) continue;
+    const dur = g.totalTicks / n;
+    for (const id of g.memberIds) out.set(id, dur);
+  }
+  return out;
+}
+
 function buildTimelineCore(score: Score, opts: { ids?: TimelineIdFlavor; mergeTies?: boolean } = {}): TimelineEntry[] {
   if (score.part || score.parts?.length) {
     const parts = scoreParts(score);
@@ -240,6 +264,8 @@ function buildTimelineCore(score: Score, opts: { ids?: TimelineIdFlavor; mergeTi
   }
   const out: TimelineEntry[] = [];
   const byId = new Map(score.events.map((e) => [e.id, e]));
+  const uniformDur = uniformTupletDurations(score.events, score.groups);
+  const durOf = (ev: { id: string; ticks: number }): number => uniformDur.get(ev.id) ?? ev.ticks;
 
   /**
    * 力度与渐强渐弱 → 音量包络（F06）。
@@ -254,8 +280,8 @@ function buildTimelineCore(score: Score, opts: { ids?: TimelineIdFlavor; mergeTi
     let t = 0;
     for (const ev of score.events) {
       if (ev.kind !== 'note' && ev.kind !== 'rest') continue;
-      if (ev.kind === 'note') tickOf.set(ev.id, { start: t, end: t + ev.ticks });
-      t += ev.ticks;
+      if (ev.kind === 'note') tickOf.set(ev.id, { start: t, end: t + durOf(ev) });
+      t += durOf(ev);
     }
   }
   const hairpins: { start: number; end: number; kind: 'cresc' | 'dim'; level: number }[] = [];
@@ -338,16 +364,17 @@ function buildTimelineCore(score: Score, opts: { ids?: TimelineIdFlavor; mergeTi
 
   for (const ev of score.events) {
     if (ev.kind !== 'note' && ev.kind !== 'rest') continue; // 小节线 / 换气不占时值
+    const evTicks = durOf(ev);
 
     if (ev.kind === 'rest') {
       // X 符号（x 变体）：起音时刻打一记打击声；普通休止完全静默
-      out.push({ eventId: eid(ev), startTick: tick, endTick: tick + ev.ticks, degree: 0, octave: 0, midi: null, ...(ev.x ? { perc: true } : {}) });
+      out.push({ eventId: eid(ev), startTick: tick, endTick: tick + evTicks, degree: 0, octave: 0, midi: null, ...(ev.x ? { perc: true } : {}) });
       if (ev.repeatBar) {
         const last = repeatRuns[repeatRuns.length - 1];
-        if (last && last.start + last.len === tick) last.len += ev.ticks;
-        else repeatRuns.push({ start: tick, len: ev.ticks });
+        if (last && last.start + last.len === tick) last.len += evTicks;
+        else repeatRuns.push({ start: tick, len: evTicks });
       }
-      tick += ev.ticks;
+      tick += evTicks;
       chainTailId = null; // 休止切断延音链
       chainMainIdx = null;
       chainDblIdx = null;
@@ -361,14 +388,14 @@ function buildTimelineCore(score: Score, opts: { ids?: TimelineIdFlavor; mergeTi
     // 本音没标力度但落在某个渐变范围里 → 沿用该范围起点的力度（见 hairpins）
     const level = DYNAMIC_GAIN[ev.dynamic ?? ''] ?? rangeAt(tick)?.level ?? 1;
     const dyn = level * hairpinFactor(tick);
-    const dynTo = level * hairpinFactor(tick + ev.ticks);
+    const dynTo = level * hairpinFactor(tick + evTicks);
 
     // ── 倚音 ──
     // 不占时值：从主音时值里切。前倚音占开头、后倚音占结尾，主音至少留一半。
     const gBefore = ev.graceBefore ?? [];
     const gAfter = ev.graceAfter ?? [];
     const graceCount = gBefore.length + gAfter.length;
-    const each = graceCount > 0 ? Math.min(GRACE_TICKS, Math.floor(ev.ticks / 2 / graceCount)) : 0;
+    const each = graceCount > 0 ? Math.min(GRACE_TICKS, Math.floor(evTicks / 2 / graceCount)) : 0;
     const beforeTicks = each * gBefore.length;
     const afterTicks = each * gAfter.length;
     // con 8（八度重复）：段内每个发声条目（倚音 / 震音细分 / 主音）都要再叠一份
@@ -395,7 +422,7 @@ function buildTimelineCore(score: Score, opts: { ids?: TimelineIdFlavor; mergeTi
         dblCopy(ge);
         gs += each;
       }
-      gs = tick + ev.ticks - afterTicks;
+      gs = tick + evTicks - afterTicks;
       for (const g of gAfter) {
         const ge: TimelineEntry = {
           eventId: eid(ev),
@@ -446,23 +473,23 @@ function buildTimelineCore(score: Score, opts: { ids?: TimelineIdFlavor; mergeTi
       // 听感上「这个音开始的转调」变成从下一个音才生效，甚至完全不生效。
       mainEntry.midi === toMidi(ev.degree, ev.octave, curKey, ev.accidental) + (octavaShift.get(ev.id) ?? 0)
     ) {
-      mainEntry.endTick = tick + ev.ticks;
+      mainEntry.endTick = tick + evTicks;
       // 合并进长音后，包络终点跟着延到这一颗的末尾——跨小节的渐强
       // 不会被延音线切成两段
       mainEntry.dynTo = dynTo;
       // con 8 副本跟着延：延音链整体复制一份高/低八度，不是只复制第一颗
       if (chainDblIdx !== null) {
-        out[chainDblIdx].endTick = tick + ev.ticks;
+        out[chainDblIdx].endTick = tick + evTicks;
         out[chainDblIdx].dynTo = dynTo;
       }
-      tick += ev.ticks;
+      tick += evTicks;
       chainTailId = ev.id; // 链尾前移：下一颗音要查这一颗的 ties
       continue;
     }
 
     // 主音：前倚音占掉开头、后倚音占掉结尾，中间才是主音本身
     const mainStart = tick + beforeTicks;
-    const mainTicks = ev.ticks - beforeTicks - afterTicks;
+    const mainTicks = evTicks - beforeTicks - afterTicks;
     // 震音（GB/T 46845—2025 §7.8）：斜线数 n → 把主音均分成 2^n 份快速重复
     //（1 条 = 八分的重复、2 条 = 十六分…）。均分不净（余 tick）或太短就不细分，
     // 宁可整音奏也不出破音；细分条目各自取当时的渐变力度
@@ -490,7 +517,7 @@ function buildTimelineCore(score: Score, opts: { ids?: TimelineIdFlavor; mergeTi
       const me: TimelineEntry = {
         eventId: eid(ev),
         startTick: mainStart,
-        endTick: tick + ev.ticks - afterTicks,
+        endTick: tick + evTicks - afterTicks,
         degree: ev.degree,
         octave: ev.octave,
         midi: toMidi(ev.degree, ev.octave, curKey, ev.accidental) + (octavaShift.get(ev.id) ?? 0),
@@ -508,7 +535,7 @@ function buildTimelineCore(score: Score, opts: { ids?: TimelineIdFlavor; mergeTi
         chainDblIdx = null;
       }
     }
-    tick += ev.ticks;
+    tick += evTicks;
     chainTailId = ev.id;
   }
 
@@ -553,10 +580,11 @@ export function timelineTicks(tl: TimelineEntry[]): number {
  */
 export function tickAtEvent(score: Score, index: number): number {
   const end = Math.min(Math.max(index, 0), score.events.length);
+  const uniform = uniformTupletDurations(score.events, score.groups);
   let tick = 0;
   for (let i = 0; i < end; i += 1) {
     const ev = score.events[i];
-    if (ev.kind === 'note' || ev.kind === 'rest') tick += ev.ticks;
+    if (ev.kind === 'note' || ev.kind === 'rest') tick += uniform.get(ev.id) ?? ev.ticks;
   }
   return tick;
 }

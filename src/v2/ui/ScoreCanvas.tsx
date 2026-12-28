@@ -873,7 +873,7 @@ const cueRef = useRef<{ eventId: string; beatsLeft: number; pulse: number } | nu
         if (layout) {
           if (layout !== trackLayout) {
             trackLayout = layout;
-            cachedTrack = buildBallTrack(layout, timeline, activePartId, staffBallPositionsRef.current);
+            cachedTrack = buildBallTrack(layout, timeline, activePartId, staffBallPositionsRef.current, score);
           }
           const track = cachedTrack;
           const trail = trailRef.current;
@@ -976,7 +976,7 @@ const cueRef = useRef<{ eventId: string; beatsLeft: number; pulse: number } | nu
         return;
       }
       const gen = ++ballFadeGen.current;
-      const fadeTrack = buildBallTrack(fadeLayout, timeline, activePartId, staffBallPositionsRef.current);
+      const fadeTrack = buildBallTrack(fadeLayout, timeline, activePartId, staffBallPositionsRef.current, score);
       if (!fadeTrack) {
         clear();
         return;

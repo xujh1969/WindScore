@@ -1,6 +1,6 @@
 [package]
 name = "windscore"
-version = "0.4.99"
+version = "0.4.100"
 description = "WindScore · 电吹管动态谱"
 authors = ["AYOU"]
 edition = "2021"

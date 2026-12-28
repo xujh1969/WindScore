@@ -1,5 +1,6 @@
 import type { LayoutResult } from './layout';
 import type { TimelineEntry } from './timeline';
+import type { Score } from './types';
 import { TICKS_PER_BEAT } from './ticks';
 
 /** 播放光球的一帧状态（绘制在所有谱面层之上） */
@@ -25,6 +26,21 @@ export interface BallTrack {
   r: number;
 }
 
+/**
+ * 被连线（连音线 slur / 延音线 tie）连到前一个音的音符 id：光球不在这类音上单独落地，
+ * 整条连音或延音链视同为一颗音的时长。
+ * 显示用时间线为逐音高亮用了 mergeTies:false，延音线也会拆成多条条目，
+ * 所以这里直接按谱面连线关系判定，不依赖时间线是否合并。
+ */
+export function connectedNoteContinuations(score: Score): Set<string> {
+  const out = new Set<string>();
+  for (const ev of score.events) {
+    if (ev.kind !== 'note') continue;
+    for (const t of ev.ties ?? []) out.add(t.to);
+  }
+  return out;
+}
+
 /** 建轨迹：音符落点 = **数字字形**正上方（与 paint 层的数字起笔公式一致） */
 export function buildBallTrack(
   layout: LayoutResult,
@@ -32,6 +48,8 @@ export function buildBallTrack(
   followPartId: string | undefined,
   /** 五线谱等视图提供最终落点；省略时沿用简谱数字上方的落点。 */
   landingPositions?: ReadonlyMap<string, { x: number; y: number }>,
+  /** 提供谱面时跳过连线（连音线 / 延音线）内部音符的落点（整条连线 = 一次起跳） */
+  score?: Score,
 ): BallTrack | null {
   const k = layout.glyph.fontSize / 21;
   const pos = new Map<string, { x: number; y: number }>(landingPositions);
@@ -49,6 +67,7 @@ export function buildBallTrack(
   }
   /** 落点序列：主音条目按 startTick 排；同一时刻只留一个（和弦 / 声部副本），尾音取最长 */
   const onsets: { tick: number; end: number; x: number; y: number }[] = [];
+  const skipped = score ? connectedNoteContinuations(score) : new Set<string>();
   for (const e of timeline) {
     if (e.grace) continue;
     const p = pos.get(e.eventId);
@@ -56,6 +75,12 @@ export function buildBallTrack(
     const last = onsets[onsets.length - 1];
     if (last && last.tick === e.startTick) {
       last.end = Math.max(last.end, e.endTick);
+      continue;
+    }
+    // 连线内的后续音不单独落地：从链首个音起跳，一直飞到连线结束后的下一颗音，
+    // 视同为一颗长音（用户实测要求）；被跳过的时长并入上一个落点的 end，曲末余跳才准确。
+    if (skipped.has(e.eventId)) {
+      if (last) last.end = Math.max(last.end, e.endTick);
       continue;
     }
     onsets.push({ tick: e.startTick, end: e.endTick, x: p.x, y: p.y });

@@ -57,6 +57,7 @@ import { gapScaleOf, letterGapOf } from '../src/v2/spacing';
 import { addPart, assembleParts, conductorBarlineIdOf, namespacePart, partScore, replacePart, scoreParts, withConductor } from '../src/v2/parts';
 import { addLyricTrack, configureLyricTrack, removeLyricTrack } from '../src/v2/lyrics';
 import { buildTimeline } from '../src/v2/timeline';
+import { buildBallTrack, sampleBallTrail } from '../src/v2/ball';
 import { seamlessLoop, steadySustain } from '../src/v2/instrumentSamples';
 import { groupTicks, groupTierBeats } from '../src/v2/meter';
 import {
@@ -7979,6 +7980,56 @@ console.log('\n[曲库对轨：另存为 .jps]');
     && !/saveAsJps[\s\S]{0,600}setFileHandle\(/.test(editorSrc)
     && !/saveAsJps[\s\S]{0,600}setLibraryId\(/.test(editorSrc));
   check('帮助文档说明曲库保存与另存 .jps 的区别', guide.includes('另存 .jps'));
+}
+
+console.log('\n[光球轨迹 · 连音线视同一颗音的时长]');
+{
+  const P = TICKS_PER_BEAT;
+  const trackOf = (text: string) => {
+    const s = parseDsl(`@format 3\n@beat 4/4\n\n${text}\n`).score!;
+    const lay = layoutScore(s, { contentWidth: 1000 });
+    const tl = buildTimeline(s);
+    const track = buildBallTrack(lay, tl, undefined, undefined, s)!;
+    return { s, lay, tl, track };
+  };
+  const plain = trackOf('1 2 3 5 6 ||');
+  const slur = trackOf('(1 2 3) 5 6 ||');
+  check('无连线时每颗音各有一个落点', plain.track.onsets.length === 5,
+    JSON.stringify(plain.track.onsets.map((o) => o.tick)));
+  check('连音线内的音符不再逐个落下（整条连音合并为一次起跳）',
+    slur.track.onsets.length === 3 && slur.track.onsets[0]!.tick === 0
+    && slur.track.onsets[1]!.tick === 3 * P && slur.track.onsets[2]!.tick === 4 * P,
+    JSON.stringify(slur.track.onsets.map((o) => o.tick)));
+  const a = slur.track.onsets[0]!, b = slur.track.onsets[1]!;
+  const mid = sampleBallTrail(slur.track, 2 * P, 0, []);
+  check('连音期间光球在飞行中（未在中途音上落点）',
+    !!mid && mid.x > a.x && mid.x < b.x && mid.y < a.y - 1,
+    `x=${mid?.x?.toFixed(1)} a=${a.x.toFixed(1)} b=${b.x.toFixed(1)}`);
+  const tie = trackOf('1~1~1 5 6 ||');
+  check('延音线仍合并为一颗长音（与连音线同等落点数）',
+    tie.track.onsets.length === 3 && tie.track.onsets[1]!.tick === 3 * P,
+    JSON.stringify(tie.track.onsets.map((o) => o.tick)));
+  // 播放页显示用时间线 mergeTies:false（逐音高亮），延音链仍不能逐音落下
+  const tieDisplay = buildBallTrack(tie.lay, buildTimeline(tie.s, { mergeTies: false }), undefined, undefined, tie.s)!;
+  check('mergeTies:false 的显示时间线下，延音线也只落一次',
+    tieDisplay.onsets.length === 3 && tieDisplay.onsets[1]!.tick === 3 * P,
+    JSON.stringify(tieDisplay.onsets.map((o) => o.tick)));
+  // 展开反复：克隆后的连线 id 带 ~2 后缀，必须与 displayTimeline 的 own 口径匹配
+  const rep = parseDsl('@format 3\n@beat 4/4\n\n|: (1 2 3) 5 :| 6 ||\n').score!;
+  const exp = expandScore(rep).score!;
+  const expTrack = buildBallTrack(
+    layoutScore(exp, { contentWidth: 1000 }),
+    buildTimeline(exp, { ids: 'own' }),
+    undefined, undefined, exp,
+  )!;
+  check('展开反复后每一遍的连线都只落一次',
+    expTrack.onsets.length === 5 && JSON.stringify(expTrack.onsets.map((o) => o.tick))
+    === JSON.stringify([0, 3 * P, 4 * P, 7 * P, 8 * P]),
+    JSON.stringify(expTrack.onsets.map((o) => o.tick)));
+  const tail = trackOf('(1 2 3) ||');
+  check('曲末连音的尾音终点覆盖整条连音',
+    tail.track.onsets.length === 1 && tail.track.onsets[0]!.end === 3 * P,
+    JSON.stringify(tail.track.onsets));
 }
 
 console.log(failed === 0 ? '\nV2 M0 PASS' : `\nV2 M0 FAIL (${failed})`);

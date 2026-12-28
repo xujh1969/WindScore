@@ -265,7 +265,7 @@ export async function exportScoreVideoToFile(
       }
     }
   }
-  const ballTrack = opts.playStyle === 'ball' ? buildBallTrack(ballLayout, showTl, followPartId, landingPositions) : null;
+  const ballTrack = opts.playStyle === 'ball' ? buildBallTrack(ballLayout, showTl, followPartId, landingPositions, opts.score) : null;
   const ballTrail: { x: number; y: number }[] = [];
 
   const canvas = document.createElement("canvas");

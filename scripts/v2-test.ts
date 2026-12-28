@@ -1107,6 +1107,9 @@ console.log('\n[UI 规范 · 圆角 / 发光 / 强调色 / 信息密度]');
     editorSrc.includes('保存并退出') && editorSrc.includes('放弃并退出')
     && editorSrc.includes('requestLeave') && editorSrc.includes('confirmLeaveSave')
     && editorSrc.includes('confirmLeaveDiscard') && editorSrc.includes('beforeunload'));
+  check('新建曲谱进入编辑页后自动打开简谱属性并聚焦曲目名称',
+    editorSrc.includes('ws-focus-new-score-title') && editorSrc.includes('focusNewScoreTitle')
+    && editorSrc.includes('metaTitleRef') && editorSrc.includes('inputRef={metaTitleRef}'));
   check('OCR 对照页右栏不再重复一层品牌/文件状态顶栏',
     ocrCss.includes('.ocr-right .v2-head .v2-brand')
     && ocrCss.includes('.ocr-right .v2-head .v2-file'));

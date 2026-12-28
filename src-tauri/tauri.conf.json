@@ -9,7 +9,7 @@
   },
   "package": {
     "productName": "WindScore",
-    "version": "0.4.101"
+    "version": "0.4.102"
   },
   "tauri": {
     "allowlist": {

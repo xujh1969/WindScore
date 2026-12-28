@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type MouseEvent as ReactMouseEvent, type ReactNode, type Ref } from 'react';
 import { syncColorSchemeMeta } from '../colorScheme';
 import molihua from '../../scores/molihua.jps?raw';
 import molihuaRepeat from '../../scores/molihua-repeat.jps?raw';
@@ -687,6 +687,9 @@ export function EditorApp({ entry = 'app', androidItem, androidDark, androidPrev
    * 与音符属性互斥：改音符是改音符，改曲目信息是改曲目信息，不混在一个面板里。
    */
   const [songInfoOpen, setSongInfoOpen] = useState(false);
+  /** 新建曲谱后自动打开简谱属性并聚焦曲目名称输入框 */
+  const metaTitleRef = useRef<HTMLInputElement>(null);
+  const [titleFocusNonce, setTitleFocusNonce] = useState(0);
   /**
    * 编辑视图的横向密度（每 tick 像素宽）。曾经是界面滑杆「音符间距」，因与
    * 曲目信息里跟谱保存的「字间距」（@space）语义重叠、且不随文件走，已按
@@ -1364,9 +1367,37 @@ export function EditorApp({ entry = 'app', androidItem, androidDark, androidPrev
     [stopPlay, androidPlayer, toastInfo, toastFail],
   );
 
+  const focusNewScoreTitle = useCallback(() => {
+    setLyricSelection(null);
+    setSongInfoOpen(true);
+    setTitleFocusNonce((n) => n + 1);
+  }, []);
+
+  // 从曲库「新建乐谱」跳进编辑页 / 应用内切到新谱后：自动打开简谱属性并聚焦曲目名称
+  useEffect(() => {
+    if (mode !== 'score' || view === 'source') return;
+    let pending = false;
+    try {
+      pending = sessionStorage.getItem('ws-focus-new-score-title') === '1';
+      if (pending) sessionStorage.removeItem('ws-focus-new-score-title');
+    } catch {
+      return;
+    }
+    if (pending) focusNewScoreTitle();
+  }, [mode, view, focusNewScoreTitle]);
+
+  useEffect(() => {
+    if (!titleFocusNonce || !songInfoOpen) return;
+    const input = metaTitleRef.current;
+    if (!input) return;
+    input.focus();
+    input.select();
+  }, [titleFocusNonce, songInfoOpen]);
+
   const onNew = useCallback(() => {
     sourceRecoveryRef.current = false; setSourceRecovery(false); setSavedSource(null);
     setLyricSelection(null);
+    focusNewScoreTitle();
     setSnap({ score: emptyScore(), cursor: 0, anchor: null, mode: 'insert', rev: 0 });
     setPast([]);
     setFuture([]);
@@ -1390,7 +1421,7 @@ export function EditorApp({ entry = 'app', androidItem, androidDark, androidPrev
     setAudioMsg('');
     // 「新建谱面」是公共名字：上一首叫这个名字的谱存过的对齐不能复活
     clearAlign('新建谱面');
-  }, [stopPlay]);
+  }, [stopPlay, focusNewScoreTitle]);
 
   const onOpen = useCallback(async () => {
     const res = await openScoreViaDialog();
@@ -1711,6 +1742,12 @@ export function EditorApp({ entry = 'app', androidItem, androidDark, androidPrev
       setMsg(m);
       toastFail('新建失败', '曲库文件写入失败，请检查文件夹权限');
       return;
+    }
+    try {
+      // 进编辑页后自动打开简谱属性，聚焦曲目名称，方便直接改名
+      sessionStorage.setItem('ws-focus-new-score-title', '1');
+    } catch {
+      /* 写不进去也不要拦着跳转 / 进入编辑 */
     }
     if (entry === 'app') {
       loadLibraryItem(item, 'score');
@@ -5604,6 +5641,7 @@ export function EditorApp({ entry = 'app', androidItem, androidDark, androidPrev
               <MetaInput
                 label="名称"
                 value={score.meta.title}
+                inputRef={metaTitleRef}
                 onCommit={(v) => setScore(setMeta(score, { title: v }))}
               />
               <MetaSelect
@@ -6324,6 +6362,7 @@ function MetaInput({
   placeholder,
   validate,
   hint,
+  inputRef,
 }: {
   label: string;
   value: string | number;
@@ -6335,6 +6374,7 @@ function MetaInput({
   /** 有语法的值（拍号）只在合法时提交，避免中间态被 setMeta 静默拒绝 */
   validate?: (v: string) => boolean;
   hint?: string;
+  inputRef?: Ref<HTMLInputElement>;
 }) {
   const external = String(value);
   const [focused, setFocused] = useState(false);
@@ -6356,6 +6396,7 @@ function MetaInput({
     <label className="v2-meta-row">
       <span className="v2-meta-label">{label}</span>
       <input
+        ref={inputRef}
         className="v2-meta-input"
         type={type}
         min={min}

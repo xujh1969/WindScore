@@ -49,6 +49,8 @@ interface Props {
   onOpen: (item: LibraryItem) => void;
   /** 进对轨编辑这首（配伴奏 / 调标定） */
   onEdit: (item: LibraryItem) => void;
+  /** 新建空白乐谱：曲库里新增一条并进入曲谱编辑页 */
+  onNew: () => void | Promise<void>;
   onNotify: (msg: string) => void;
   /**
    * 带动作按钮的提示（删除后的撤销）。onNotify 只显示一行字，
@@ -74,7 +76,7 @@ interface Props {
   onDark: (dark: boolean) => void;
 }
 
-export function LibraryScreen({ onOpen, onEdit, onNotify, onToast, msg, readOnly, onBackHome, dark, onDark }: Props) {
+export function LibraryScreen({ onOpen, onEdit, onNew, onNotify, onToast, msg, readOnly, onBackHome, dark, onDark }: Props) {
   /** 订阅式曲库：水合完成 / 任何写入（包括别的页面改的）都会让这里重读 */
   const items = useLibraryItems();
   // 后端状态（连接 / 待授权）变化时重渲染，让存储位置的徽标跟上
@@ -86,6 +88,7 @@ export function LibraryScreen({ onOpen, onEdit, onNotify, onToast, msg, readOnly
   const [renameValue, setRenameValue] = useState('');
   const [confirming, setConfirming] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [creating, setCreating] = useState(false);
   /** 音色包管理弹窗：装了哪些包 / 移除 / 导入，都收在这一个界面里，不占曲库列表 */
   const [bankOpen, setBankOpen] = useState(false);
   /** 行尾「更多」菜单：同一时刻只开一个，点别处收起 */
@@ -334,6 +337,20 @@ export function LibraryScreen({ onOpen, onEdit, onNotify, onToast, msg, readOnly
               onClick={() => jpsRef.current?.click()}
             >
               导入 .jps
+            </button>
+            <button
+              className="v2-btn"
+              disabled={busy || creating}
+              title="在曲库中新建一份空白乐谱，并进入简谱编辑"
+              onClick={() => {
+                if (creating) return;
+                setCreating(true);
+                Promise.resolve(onNew())
+                  .catch((e) => onNotify(`新建失败：${(e as Error).message}`))
+                  .finally(() => setCreating(false));
+              }}
+            >
+              {creating ? '新建中…' : '新建乐谱'}
             </button>
           </>
         )}

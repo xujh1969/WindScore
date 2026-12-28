@@ -2687,6 +2687,10 @@ details.v2-side-block[open] > summary::before {
   justify-content: space-between;
 }
 
+.v2-exp.v2-leave-dialog { width: min(440px, 100%); }
+.v2-leave-msg { margin: 0; line-height: 1.6; }
+.v2-leave-actions { display: flex; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
+
 /* 弹窗右上角的 × 关闭按钮：所有弹窗统一（见 ui/ExpClose.tsx） */
 .v2-exp-close {
   display: inline-flex;

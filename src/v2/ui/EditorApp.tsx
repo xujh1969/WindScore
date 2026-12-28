@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
 import { syncColorSchemeMeta } from '../colorScheme';
 import molihua from '../../scores/molihua.jps?raw';
 import molihuaRepeat from '../../scores/molihua-repeat.jps?raw';
@@ -87,7 +87,7 @@ import {
   type FsFileHandle,
   type OpenResult,
 } from '../io';
-import { loadSession, saveSession } from '../session';
+import { clearSession, loadSession, saveSession } from '../session';
 import { durationTiers, TICKS_PER_BEAT, undotTicks } from '../ticks';
 import { expandScore, measureAt } from '../expand';
 import {
@@ -135,7 +135,8 @@ import { ExpClose } from './ExpClose';
 import { ThemeToggle } from './ThemeToggle';
 import { loadPianoSamples } from '../pianoSamples';
 import { buildPack, PACK_EXT, packFileName, readPack } from './packBundle';
-import { flushLibraryWrites, importLibrary, updateLibraryItem, type LibraryItem } from './libraryStore';
+import { createLibraryScore, flushLibraryWrites, importLibrary, type LibraryItem } from './libraryStore';
+import { saveLibraryScore } from './renameLibrary';
 import { assembleParts, conductorBarlineIdOf, ensembleIssues, partMeasures, partScore, replacePart, scoreParts } from '../parts';
 import { PartsPanel } from './PartsPanel';
 import { pitchShiftStems } from '../pitchClient';
@@ -722,6 +723,11 @@ export function EditorApp({ entry = 'app', androidItem, androidDark, androidPrev
   /** 会丢内容的动作改成内联二次确认，不另开弹窗 */
   const [newConfirm, setNewConfirm] = useState(false);
   const [clearConfirm, setClearConfirm] = useState(false);
+  /** 有未保存改动时离开编辑页：等待选择「保存并退出 / 放弃并退出 / 取消」的目标地址 */
+  const [leaveUrl, setLeaveUrl] = useState<string | null>(null);
+  const [leaveSaving, setLeaveSaving] = useState(false);
+  /** 已确认离开（保存或放弃）后置位：跳过自动会话保存与浏览器离开提示 */
+  const allowLeaveRef = useRef(false);
 
   // ─────────── 音频对齐（M9/M11）：真实音频 + TempoMap 驱动指示条 ───────────
   const [stems, setStems] = useState<{ name: string; buffer: AudioBuffer; on: boolean }[]>([]);
@@ -1414,18 +1420,21 @@ export function EditorApp({ entry = 'app', androidItem, androidDark, androidPrev
     [adopt],
   );
 
-  const onSave = useCallback(async () => {
+  const onSave = useCallback(async (): Promise<{ ok: boolean; name?: string }> => {
     const t0 = performance.now();
     const cur = snap.score;
     if (view === 'source') {
       try {
         const text = draft;
+        let savedName = active;
         if (libraryId) {
-          if (!updateLibraryItem(libraryId, text)) { toastFail('保存失败', '曲库条目已不存在，源码仍保留在编辑器中'); return; }
-          await flushLibraryWrites();
+          const savedLib = await saveLibraryScore(libraryId, text);
+          if (!savedLib.ok) { toastFail('保存失败', '曲库条目已不存在，源码仍保留在编辑器中'); return { ok: false }; }
+          if (savedLib.name) savedName = savedLib.name;
+          if (savedLib.name && savedLib.name !== active) setActive(savedLib.name);
         } else {
           const saved = await saveScore(text, `${active || '待修复谱面'}.jps`, fileHandle);
-          if (!saved.ok) { toastInfo('保存已取消'); return; }
+          if (!saved.ok) { toastInfo('保存已取消'); return { ok: false }; }
           if (saved.handle) setFileHandle(saved.handle);
           if (saved.path && !saved.inPlace) setPath(saved.path);
         }
@@ -1434,8 +1443,8 @@ export function EditorApp({ entry = 'app', androidItem, androidDark, androidPrev
         const invalid = !parsed.score || parsed.errors.length > 0;
         setMsg(invalid ? '已保存待修复源码，重新打开后可继续修改' : '已保存当前源码');
         toastOk(invalid ? '已保存待修复草稿' : '源码已保存', invalid ? '错误提示保留，重新打开可继续修改' : undefined);
-      } catch (error) { toastFail('源码保存失败', String(error)); }
-      return;
+        return { ok: true, name: savedName };
+      } catch (error) { toastFail('源码保存失败', String(error)); return { ok: false }; }
     }
     const name = cur.meta.title || active || '未命名';
     /**
@@ -1446,7 +1455,9 @@ export function EditorApp({ entry = 'app', androidItem, androidDark, androidPrev
     if (libraryId) {
       setMsg('保存中…');
       toastProgress('正在保存…', '正在写入曲库');
-      const okLib = updateLibraryItem(libraryId, serializeDsl(cur));
+      const savedLib = await saveLibraryScore(libraryId, serializeDsl(cur));
+      const okLib = savedLib.ok;
+      if (okLib && savedLib.name && savedLib.name !== active) setActive(savedLib.name);
       const tLib = performance.now() - t0;
       console.debug(`[save] 只写曲库 ${tLib.toFixed(0)}ms`, { libraryId, okLib });
       if (!okLib) {
@@ -1460,7 +1471,7 @@ export function EditorApp({ entry = 'app', androidItem, androidDark, androidPrev
         if (!r.ok) {
           setMsg('保存取消');
           toastInfo('保存已取消');
-          return;
+          return { ok: false };
         }
         if (r.handle) setFileHandle(r.handle);
         if (r.path && !r.inPlace) setPath(r.path);
@@ -1479,12 +1490,12 @@ export function EditorApp({ entry = 'app', androidItem, androidDark, androidPrev
             }
           },
         });
-        return;
+        return { ok: true };
       }
       setSavedRev(snap.rev);
       setMsg(`已更新曲库「${name}」（未生成文件）`);
       toastOk('保存成功', `曲库「${name}」（${(tLib / 1000).toFixed(1)}s）`);
-      return;
+      return { ok: true, name: savedLib.name ?? active };
     }
     setMsg('保存中…');
     toastProgress('正在保存…', '正在写入文件');
@@ -1493,7 +1504,7 @@ export function EditorApp({ entry = 'app', androidItem, androidDark, androidPrev
     if (!r.ok) {
       setMsg('保存取消');
       toastInfo('保存已取消');
-      return;
+      return { ok: false };
     }
     const wrote = performance.now() - t0;
     console.debug(`[save] 写文件 ${wrote.toFixed(0)}ms`, { inPlace: r.inPlace, path: r.path, handle: !!r.handle });
@@ -1519,6 +1530,7 @@ export function EditorApp({ entry = 'app', androidItem, androidDark, androidPrev
     );
     // 走到这里说明这份谱不是从曲库来的：只写文件，曲库不动
     toastOk('保存成功', `${nameOf(r.path ?? '') || name}（${seg}）`);
+    return { ok: true };
   }, [snap, active, fileHandle, libraryId, view, draft, toastProgress, toastOk, toastFail, toastInfo]);
 
   /**
@@ -1641,15 +1653,15 @@ export function EditorApp({ entry = 'app', androidItem, androidDark, androidPrev
    * 点行 = 进播放界面；行里的「对轨」按钮才进编辑。
    */
   const loadLibraryItem = useCallback(
-    (item: LibraryItem, target: 'play' | 'align'): boolean => {
+    (item: LibraryItem, target: 'play' | 'align' | 'score'): boolean => {
       const res = fromText(item.text, item.name);
       if (!res.score) {
-        if (target === 'align' && !androidPlayer) { adopt(res, item.id); return true; }
+        if (target !== 'play' && !androidPlayer) { adopt(res, item.id); setMode(target); return true; }
         setMsg(`${item.name} 暂不能播放，请打开源码修复`);
         toastFail('谱面需要修复后再播放', res.errors[0], androidPlayer ? undefined : { label: '打开源码修复', onClick: () => adopt(res, item.id) });
         return false;
       }
-      // 播放与对轨都从谱头定位，不再按目标分支
+      // 播放与编辑都从谱头定位，不再按目标分支
       adopt(res, item.id);
       setMode(target);
       return true;
@@ -1680,6 +1692,40 @@ export function EditorApp({ entry = 'app', androidItem, androidDark, androidPrev
     },
     [entry, loadLibraryItem],
   );
+  /**
+   * 曲库页右上角「新建乐谱」：先在曲库里新增一条空白谱，再进入曲谱编辑页。
+   * 传下 libraryId，编辑器里保存直接写回这条曲库记录；返回按钮回曲库。
+   */
+  const newLibraryScore = useCallback(async (): Promise<void> => {
+    const item = createLibraryScore();
+    if (!item) {
+      const m = '新建失败：曲库写不进去，请检查存储位置';
+      setMsg(m);
+      toastFail('新建失败', '曲库写不进去，请检查存储位置');
+      return;
+    }
+    try {
+      await flushLibraryWrites();
+    } catch {
+      const m = '新建失败：曲库文件写入失败，请检查文件夹权限';
+      setMsg(m);
+      toastFail('新建失败', '曲库文件写入失败，请检查文件夹权限');
+      return;
+    }
+    if (entry === 'app') {
+      loadLibraryItem(item, 'score');
+      setMsg(`已新建乐谱「${item.name}」`);
+      return;
+    }
+    const res = fromText(item.text, item.name);
+    saveSession({ text: item.text, name: res.name, path: null, libraryId: item.id });
+    try {
+      sessionStorage.setItem('ws-back-from', 'library');
+    } catch {
+      /* 写不进去也不要拦着跳转 */
+    }
+    window.location.href = './editor.html';
+  }, [entry, loadLibraryItem, toastFail]);
 
   const documentScore = snap.score;
   // 改谱 = 事件序列变了，之前记的「点音符续播点」（绝对 tick）随之失效：
@@ -1725,6 +1771,62 @@ export function EditorApp({ entry = 'app', androidItem, androidDark, androidPrev
   const serialized = useMemo(() => (documentScore.format === 3 || scoreParts(documentScore).some((p) => p.events.length) || documentScore.part ? serializeDsl(documentScore) : ''), [documentScore]);
   const dirty = snap.rev !== savedRev || (view === 'source' && draft !== (savedSource ?? serialized));
   const violations = useMemo(() => validateGroups(documentScore), [documentScore]);
+
+  /** 有未保存改动时，浏览器刷新 / 关闭走原生离开提醒兜底；站内返回走三选一弹窗 */
+  useEffect(() => {
+    if (!dirty) return;
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      if (allowLeaveRef.current) return;
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+  }, [dirty]);
+
+  useEffect(() => {
+    if (!leaveUrl) return;
+    const onEsc = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || leaveSaving) return;
+      e.preventDefault();
+      e.stopPropagation();
+      setLeaveUrl(null);
+    };
+    window.addEventListener('keydown', onEsc, true);
+    return () => window.removeEventListener('keydown', onEsc, true);
+  }, [leaveUrl, leaveSaving]);
+
+  /** 顶部返回链接：有未保存改动先拦下，弹三选一确认。 */
+  const requestLeave = useCallback((e: ReactMouseEvent<HTMLAnchorElement>, href: string) => {
+    if (allowLeaveRef.current || !dirty) return;
+    e.preventDefault();
+    setNewConfirm(false);
+    setLeaveUrl(href);
+  }, [dirty]);
+
+  const confirmLeaveSave = useCallback(async () => {
+    if (!leaveUrl || leaveSaving) return;
+    setLeaveSaving(true);
+    try {
+      const saved = await onSave();
+      if (!saved.ok) return;
+      const text = view === 'source' ? draft : serialized;
+      saveSession({ text, name: saved.name ?? active, path, libraryId });
+      allowLeaveRef.current = true;
+      setLeaveUrl(null);
+      window.location.href = leaveUrl;
+    } finally {
+      setLeaveSaving(false);
+    }
+  }, [leaveUrl, leaveSaving, onSave, view, draft, serialized, active, path, libraryId]);
+
+  const confirmLeaveDiscard = useCallback(() => {
+    if (!leaveUrl) return;
+    allowLeaveRef.current = true;
+    clearSession();
+    setLeaveUrl(null);
+    window.location.href = leaveUrl;
+  }, [leaveUrl]);
 
   const audioGrid = useMemo<TempoMap>(() => tempoDraft.beatTimes
     ? { kind: 'curve', beatTimes: tempoDraft.beatTimes, scoreOriginBeat: 0 }
@@ -4059,8 +4161,9 @@ export function EditorApp({ entry = 'app', androidItem, androidDark, androidPrev
   // 编辑内容自动落一份到本地，防刷新 / 崩溃丢工作。
   // 存内容不存路径，所以两端行为一致，也不怕文件被移走。
   useEffect(() => {
-    if (androidPlayer) return;
+    if (androidPlayer || allowLeaveRef.current) return;
     const t = window.setTimeout(() => {
+      if (allowLeaveRef.current) return;
       // 有解析错误时 draft 才是原文（serialized 已经把非法记号规范化掉）；
       // 会话也要存原文，否则刷新后错误提示凭空消失
       saveSession({ text: (openDiag !== null || view === 'source') ? draft : serialized, name: active, path, libraryId });
@@ -4298,13 +4401,13 @@ export function EditorApp({ entry = 'app', androidItem, androidDark, androidPrev
             所以这两个模式下顶栏的返回让位给屏内那一个。
           */}
           {mode !== 'play' && mode !== 'discover' && (entry === 'editor' || entry === 'align' || entry === 'library') ? (
-            entry === 'align' && backFrom === 'library' ? (
+            (entry === 'align' || entry === 'editor') && backFrom === 'library' ? (
               // 从曲库点「对轨」进来的：一步回曲库，别把人甩到首页再点一次
-              <a className="v2-home-btn" href="./library.html" title="回到曲库">
+              <a className="v2-home-btn" href="./library.html" title="回到曲库" onClick={(e) => requestLeave(e, './library.html')}>
                 ← 返回曲库
               </a>
             ) : (
-              <a className="v2-home-btn" href="./index.html" title="回到首页">
+              <a className="v2-home-btn" href="./index.html" title="回到首页" onClick={(e) => requestLeave(e, './index.html')}>
                 ← 返回首页
               </a>
             )
@@ -6068,6 +6171,7 @@ export function EditorApp({ entry = 'app', androidItem, androidDark, androidPrev
         <LibraryScreen
           onOpen={playLibraryItem}
           onEdit={editLibraryItem}
+          onNew={newLibraryScore}
           // 曲库的通知（导入 / 删除 / 建库）以前只进状态栏，眼睛在列表上时根本看不见；
           // 这些是低频而重要的动作，同时弹一层。成败语义 LibraryScreen 没区分，统一按中性提示
           onNotify={(m) => {
@@ -6132,6 +6236,35 @@ export function EditorApp({ entry = 'app', androidItem, androidDark, androidPrev
         不做成带确定按钮的模态框——这些多是连续动作，每次点「确定」会把节奏打断；
         但「成没成 / 正在干什么」必须一眼可见。
       */}
+      {leaveUrl ? (
+        <div
+          className="v2-exp-mask"
+          onPointerDown={(e) => {
+            if (e.target === e.currentTarget && !leaveSaving) setLeaveUrl(null);
+          }}
+        >
+          <div className="v2-exp v2-leave-dialog" role="dialog" aria-modal="true" aria-label="未保存的改动">
+            <div className="v2-exp-head">
+              <strong>有未保存的改动</strong>
+            </div>
+            <p className="v2-hint v2-leave-msg">
+              当前曲谱有编辑尚未保存。离开前请选择：保存并退出、放弃并退出，或取消留在本页。
+            </p>
+            <div className="v2-leave-actions">
+              <button className="v2-btn" disabled={leaveSaving} onClick={() => void confirmLeaveSave()}>
+                {leaveSaving ? '保存中…' : '保存并退出'}
+              </button>
+              <button className="v2-btn is-danger" disabled={leaveSaving} onClick={confirmLeaveDiscard}>
+                放弃并退出
+              </button>
+              <button className="v2-btn" disabled={leaveSaving} onClick={() => setLeaveUrl(null)}>
+                取消
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
       <ToastView toast={toast} onDismiss={toastHide} />
 
     </div>

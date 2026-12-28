@@ -72,4 +72,13 @@ export function saveSession(s: {
   }
 }
 
+/** 放弃未保存改动并离开：清掉自动草稿，下次进编辑器不会把已放弃内容恢复出来 */
+export function clearSession(): void {
+  try {
+    localStorage.removeItem(KEY);
+  } catch {
+    /* 隐私模式：忽略 */
+  }
+}
+
 

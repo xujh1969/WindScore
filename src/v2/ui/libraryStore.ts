@@ -13,7 +13,8 @@
 
 import { useEffect, useState } from 'react';
 import { pinyin } from 'pinyin-pro';
-import { DEFAULT_META, parseDsl } from '../dsl';
+import { DEFAULT_META, parseDsl, serializeDsl } from '../dsl';
+import { DEFAULT_FONT_SIZE, DEFAULT_LETTER_SPACING } from '../types';
 import { currentBackend, readJson, writeJson } from './storeBackend';
 
 /** 列表展示用的摘要，入库时算一次存下来，翻列表不用重新解析 */
@@ -93,6 +94,16 @@ export function uniqueName(base: string, taken: string[]): string {
   }
   return `${name} (${Date.now()})`;
 }
+
+/** 曲库「新建乐谱」的默认名称与空白谱面文本（与编辑器新建谱面同口径） */
+export const NEW_SCORE_NAME = '未命名曲谱';
+export const NEW_SCORE_TEXT = serializeDsl({
+  version: 2,
+  format: 3,
+  meta: { ...DEFAULT_META, fontSize: DEFAULT_FONT_SIZE, letterSpacing: DEFAULT_LETTER_SPACING },
+  events: [],
+  groups: [],
+});
 
 /** 纯谱面文件（没有伴奏与对轨标定），曲库可直接收录，播放走合成音 */
 export function isJpsFile(name: string): boolean {
@@ -359,6 +370,11 @@ export function importLibrary(rawName: string, text: string, now = Date.now()): 
     meta: metaOfText(text, nm),
   };
   return writeLibrary([...items, item]) ? item : null;
+}
+
+/** 曲库页「新建乐谱」：新增一份空白谱面，连续新建时自动回避重名 */
+export function createLibraryScore(name = NEW_SCORE_NAME, now = Date.now()): LibraryItem | null {
+  return importLibrary(name, NEW_SCORE_TEXT, now);
 }
 
 export function removeLibraryItem(id: string): boolean {

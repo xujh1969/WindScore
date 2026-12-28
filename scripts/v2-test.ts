@@ -170,7 +170,9 @@ import { gridSkipOf, snapBeatToGrid } from '../src/v2/ui/AudioWaveform';
 import { crc32, unzip, zipStore } from '../src/v2/pack';
 import { buildPack, packFileName, readPack } from '../src/v2/ui/packBundle';
 import { importUploadedJps } from '../src/v2/ui/importPack';
+import { saveLibraryScore } from '../src/v2/ui/renameLibrary';
 import {
+  createLibraryScore,
   describeMeta,
   importLibrary,
   metaOfText,
@@ -1098,6 +1100,13 @@ console.log('\n[UI 规范 · 圆角 / 发光 / 强调色 / 信息密度]');
   check('曲库行操作收进「⋯」菜单且空状态有直接动作',
     libSrc.includes('v2-lib-menu') && libSrc.includes('menuRef')
     && libSrc.includes('v2-lib-empty') && editorCss.includes('.v2-lib-menu button'));
+  const libActions = /readOnly \? null : \(\s*<>\s*([\s\S]*?)<\/>\s*\)/.exec(libSrc)?.[1] ?? '';
+  check('曲库顶栏提供「新建乐谱」入口（只读模式不显示）',
+    libActions.includes('新建乐谱') && libActions.includes('新建中…') && libSrc.includes('onNew'));
+  check('编辑页离开前提供三选一确认（保存 / 放弃 / 取消）',
+    editorSrc.includes('保存并退出') && editorSrc.includes('放弃并退出')
+    && editorSrc.includes('requestLeave') && editorSrc.includes('confirmLeaveSave')
+    && editorSrc.includes('confirmLeaveDiscard') && editorSrc.includes('beforeunload'));
   check('OCR 对照页右栏不再重复一层品牌/文件状态顶栏',
     ocrCss.includes('.ocr-right .v2-head .v2-brand')
     && ocrCss.includes('.ocr-right .v2-head .v2-file'));
@@ -5587,6 +5596,43 @@ check('高八度加 12 个半音', toMidi(1, 1, '1=G') === 67, String(toMidi(1, 
   try { await importUploadedJps(upBytes, '取消的谱.jps', () => false); }
   catch { cancelled = true; }
   check('上传服务停用时不入库', cancelled && !readLibrary().some((it) => it.name === '取消的谱'));
+
+  // 曲库「新建乐谱」：直接新增空白谱面并校验内容可编辑
+  const fresh = createLibraryScore(undefined, 4000);
+  check('新建乐谱写入曲库且解析正常',
+    !!fresh && readLibrary().some((it) => it.id === fresh.id)
+    && !fresh.meta.broken && fresh.text.includes('@format 3')
+    && parseDsl(fresh.text).score?.events.length === 0,
+    fresh ? `${fresh.name}/${fresh.meta.broken}` : 'null');
+  check('新建乐谱默认名称与摘要正确',
+    fresh?.name === '未命名曲谱' && fresh?.meta.beat === '4/4' && fresh?.meta.key === '1=C' && fresh?.meta.bpm === 90,
+    fresh ? describeMeta(fresh.meta) : '');
+  const fresh2 = createLibraryScore(undefined, 4001);
+  check('连续新建乐谱自动编号不覆盖',
+    fresh2?.name === '未命名曲谱 (2)' && readLibrary().filter((it) => it.name.startsWith('未命名曲谱')).length === 2,
+    fresh2?.name ?? '');
+  // 编辑器里改曲名再保存：曲库条目名同步新标题，伴奏/标定关联跟着迁移
+  {
+    const alignData = {
+      version: 1 as const, audio: [],
+      tempoDraft: { bpm: 90, phaseSec: 0, originBeat: 0 },
+      anchors: [], override: null, playSource: 'synth' as const,
+    };
+    saveAlign(fresh!.name, alignData);
+    const renamedText = '@format 3\n@title 我的新歌\n@key 1=C\n@beat 4/4\n@bpm 90\n\n1 2 3 4 ||\n';
+    const saved = await saveLibraryScore(fresh!.id, renamedText, 4100);
+    const after = readLibrary().find((it) => it.id === fresh!.id);
+    check('保存改标题的谱面后曲库名称同步新标题',
+      saved.ok && saved.name === '我的新歌' && after?.name === '我的新歌' && after?.meta.title === '我的新歌',
+      `${saved.name ?? ''}/${after?.name ?? ''}/${after?.meta.title ?? ''}`);
+    check('同步改名后伴奏与标定关联已迁移',
+      !!loadAlign('我的新歌') && loadAlign(fresh!.name) === null);
+    // 曲库页手动改的条目名，普通保存（谱面 @title 未改）不应被覆盖
+    renameLibraryItem(fresh2!.id, '手动条目名');
+    const keep = await saveLibraryScore(fresh2!.id, fresh2!.text, 4200);
+    check('曲库手动条目名不会被普通保存覆盖',
+      keep.ok && readLibrary().find((it) => it.id === fresh2!.id)?.name === '手动条目名');
+  }
 
   g.localStorage = prevLs;
 }
